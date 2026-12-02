@@ -37,6 +37,43 @@ def jobs_for(settings):
     return session_grading.SessionGrading(settings, runtime_readiness.RuntimeReadiness(settings))
 
 
+def test_waiting_speech_runs_between_exam_reviews_and_initial_scores_are_visible(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    settings.review_auto_enabled = True
+    sid = prepare(settings, mode="real", count=2)["session_id"]
+    for _ in range(2):
+        answer_current(settings, sid)
+    jobs = jobs_for(settings)
+    events = []
+
+    async def base(_settings, question, *args, **kwargs):
+        return grade(question)
+
+    async def exercise():
+        started, waiting = asyncio.Event(), asyncio.Event()
+        async def speech():
+            await started.wait()
+            waiting.set()
+            async with jobs.readiness.inference_lock:
+                events.append("speech")
+
+        async def strong(_answer_id):
+            events.append("review")
+            if len(events) == 1:
+                status = jobs.status(sid)
+                assert status["initial_processed_count"] == 2
+                assert status["report_available"] and not status["report_ready"]
+                started.set()
+                await waiting.wait()
+        jobs.exam_review = strong
+        await asyncio.wait_for(asyncio.gather(jobs.run_once(), speech()), 8)
+
+    monkeypatch.setattr(session_grading, "evaluate_answer", base)
+    asyncio.run(exercise())
+    assert events == ["review", "speech", "review"]
+    assert jobs.status(sid)["report_ready"]
+
+
 def grade(question, status="met"):
     return evaluator._compose_result(question, [{"point": p, "status": status}
         for p in question["key_points"]], evaluator="audit")

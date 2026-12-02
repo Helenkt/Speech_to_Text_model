@@ -108,7 +108,8 @@ class RuntimeReadiness:
 
     async def _unload_owned_llms(self, models=None):
         owned = {canonical_ollama_name(model) for model in
-                 (models if models is not None else (self.settings.ollama_model, self.settings.question_generation_model))}
+                 (models if models is not None else (self.settings.ollama_model, self.settings.question_generation_model,
+                                                     self.settings.review_grading_model))}
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 response = await client.get(self.settings.ollama_base_url + "/api/ps")
@@ -236,7 +237,7 @@ class RuntimeReadiness:
                 await self.run_inference(release_transformer)
             self.states["transformer"] = {"state": "released", "reason": "memory_budget"}
 
-    async def before_generation(self):
+    async def before_generation(self, *, keep_model=None):
         if not (self.settings.runtime_warmup or self.settings.inference_worker):
             return
         if self.llm_task and not self.llm_task.done():
@@ -244,7 +245,13 @@ class RuntimeReadiness:
         await self.refresh_resources()
         if self.staged or self.settings.defer_grading_until_finish:
             await self._release_speech_stage()
-            await self._unload_owned_llms()
+            if keep_model is None:
+                await self._unload_owned_llms()
+            else:
+                candidates = (self.settings.ollama_model, self.settings.question_generation_model,
+                              self.settings.review_grading_model)
+                await self._unload_owned_llms([name for name in candidates
+                    if canonical_ollama_name(name) != canonical_ollama_name(keep_model)])
 
     async def after_generation(self):
         if self.resource_policy and (self.resource_policy.staged or self.settings.defer_grading_until_finish):

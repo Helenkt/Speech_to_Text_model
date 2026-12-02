@@ -9,7 +9,7 @@ from typing import Any
 
 from app.database import database
 from app.services.rubric_contract import digest, rubric_hash
-from app.services.teacher_review import _evaluation_complete
+from app.services.teacher_review import _evaluation_complete, review_input_digest
 
 
 STATUSES = {"met": 1.0, "partial": 0.5, "missing": 0.0, "contradicted": 0.0}
@@ -134,7 +134,7 @@ def review_triage(database_path: Path, limit: int = 1000, *,
     with database(database_path) as connection:
         rows = connection.execute(
             """SELECT a.answer_id, a.question_json, a.assessment_json, a.review_required,
-                      a.evaluator, a.review_ai_score, a.review_ai_at,
+                      a.evaluator, a.answer_text, a.transcription_id, a.review_ai_score, a.review_ai_at,
                       a.review_ai_evaluation_json, t.metadata_json,
                       t.review_metadata_json, t.review_processed_at
                FROM interview_answers a LEFT JOIN speech_transcriptions t
@@ -164,6 +164,7 @@ def review_triage(database_path: Path, limit: int = 1000, *,
             expected_review_cache_key and row["review_processed_at"] and row["review_ai_at"]
             and row["review_ai_score"] is not None
             and strong_metadata.get("review_cache_key") == expected_review_cache_key
+            and strong_metadata.get("review_input_digest") == review_input_digest(question, row["answer_text"], row["transcription_id"])
             and _evaluation_complete(strong, question, row["review_ai_score"])
         )
         if strong_current:

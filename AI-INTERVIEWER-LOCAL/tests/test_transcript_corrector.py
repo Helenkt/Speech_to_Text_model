@@ -42,6 +42,15 @@ def test_acronym_finds_vietnamese_and_spaced_english_pronunciations():
     assert english[0]["target"] == "API"
 
 
+def test_acronym_correction_preserves_workstation_and_formats_spelled_mp4():
+    raw = "Máy trạm có tram 32GB và xuất video em pê bốn."
+    terms = ["RAM", "MP4"]
+    changes = _acronym_corrections(raw, terms) + _glossary_corrections(raw, terms, ["trạm", "tram"])
+    corrected, _, _ = _apply_audited_corrections(raw, changes, terms)
+    assert corrected == "Máy trạm có tram 32GB và xuất video MP4."
+    assert not _source_is_uncertain("trạm", ["tram"])
+
+
 def test_safe_transcript_correction_accepts_punctuation_only():
     accepted, reason, edit_ratio = _validate_correction(
         "Cấu trúc dữ liệu là cách tổ chức dữ liệu",

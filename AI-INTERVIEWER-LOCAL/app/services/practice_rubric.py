@@ -5,6 +5,9 @@ from copy import deepcopy
 import re
 
 from app.services.rubric_contract import digest, question_fingerprint
+from app.services.dsa_rubric import (
+    ACCESS_MEANINGS, ACCESS_VERSION, COMPONENT_VERSION, COMPONENT_WEIGHTS, VERSION as DSA_VERSION, source_groups,
+)
 
 VERSION = 'practice-extractive-v1'
 SCOPE = re.compile(r'\b(không|chưa|chỉ|duy nhất|hoặc|trừ|nếu|khi|not|never|only|unless|either|except|if)\b', re.I)
@@ -47,8 +50,13 @@ def prepare_practice_rubric(question: dict) -> dict:
         return question
     original = question.get('key_points') or []
     weights = question.get('key_point_weights') or {}
-    groups = [(point, _parts(point)) for point in original]
-    if all(parts == [point] for point, parts in groups):
+    structured = source_groups(question)
+    version = VERSION
+    if structured:
+        version = ACCESS_VERSION if question["id"] == "Q_DSA_009" else DSA_VERSION if weights else COMPONENT_VERSION
+    groups = [(point, [item[0] for item in structured[i]] if structured else _parts(point))
+              for i, point in enumerate(original)]
+    if not structured and all(parts == [point] for point, parts in groups):
         return question
     if sum(len(parts) for _, parts in groups) > max(6, len(original)):
         return question
@@ -57,19 +65,27 @@ def prepare_practice_rubric(question: dict) -> dict:
         return question
     criteria, parents = [], []
     for index, (point, parts) in enumerate(groups, 1):
-        parent_weight = float(weights.get(point, 1.0))
+        parent_weight = (sum(COMPONENT_WEIGHTS[item[1]] for item in structured[index - 1])
+                         if version == COMPONENT_VERSION else float(weights.get(point, 1.0)))
         for subindex, claim in enumerate(parts, 1):
             identifier = f'c{index}_{subindex}'
             criteria.append({'id': identifier, 'claim': claim, 'weight': parent_weight / len(parts),
                 'credit_policy': 'binary', 'source_field': 'key_points', 'source_quote': point})
+            if structured:
+                kind, subject, value = structured[index - 1][subindex - 1][1:]
+                criteria[-1]['verification'] = {'kind': kind, 'subject': subject, 'value': value}
+                if version == ACCESS_VERSION:
+                    criteria[-1]['semantic_claim'] = ACCESS_MEANINGS[question['language']][subject]
+                if version == COMPONENT_VERSION:
+                    criteria[-1]['weight'] = COMPONENT_WEIGHTS[kind]
             parents.append({'criterion_id': identifier, 'source_point': point,
                             'source_weight': parent_weight, 'subcriterion_count': len(parts)})
-    contract = {'schema_version': VERSION, 'question_fingerprint': question_fingerprint(question),
+    contract = {'schema_version': version, 'question_fingerprint': question_fingerprint(question),
                 'criteria': criteria}
     result = deepcopy(question)
     result.update(key_points=[item['claim'] for item in criteria],
         key_point_weights={item['claim']: item['weight'] for item in criteria},
-        rubric_version=f'{VERSION}:{digest(contract)}',
+        rubric_version=f'{version}:{digest(contract)}',
         rubric_snapshot={'contract': contract, 'sha256': digest(contract),
             'origin': 'practice_source_decomposition', 'parent_criteria': parents,
             'teacher_approved': False})

@@ -13,10 +13,41 @@ from app.services.exam_policy import admit_recording, submission_admission, exam
 from app.services.transcription_vocabulary import transcription_vocabulary
 from app.services.audio_lifecycle import audio_exists
 from app.services.grading_queue import queue_session_grading
+from app.services.grade_state import json_object
 
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+MAX_RECORDING_RETAKES = 5
+MAX_RECORDING_ATTEMPTS = 1 + MAX_RECORDING_RETAKES
+RETAKE_LIMIT_MESSAGE = "Đã dùng hết 5 lượt thu lại cho câu này. Hãy dùng bản thu cuối."
+
+
+def retake_status(attempt_number: int) -> dict[str, int]:
+    used = min(MAX_RECORDING_RETAKES, max(0, attempt_number - 1))
+    return {"retakes_used": used, "retakes_limit": MAX_RECORDING_RETAKES,
+            "retakes_remaining": MAX_RECORDING_RETAKES - used}
+
+
+def recording_recovery(metadata: dict[str, Any], *, recording_allowed: bool = True,
+                       attempt_number: int | None = None, interview_mode: str | None = None) -> dict[str, Any]:
+    recovery = metadata.get("recording_recovery")
+    if not isinstance(recovery, dict) or not isinstance(recovery.get("action"), str):
+        return {"action": "confirm"}
+    if attempt_number is not None and recovery.get("quality_failed") and recovery["action"] != "submit_for_review":
+        action = "retake" if attempt_number < MAX_RECORDING_ATTEMPTS else (
+            "submit_for_review" if interview_mode == "real" else "continue_unscored")
+        recovery = {**recovery, **retake_status(attempt_number), "action": action}
+    if recovery["action"] == "retake" and not recording_allowed:
+        return {**recovery, "action": "submit_for_review"}
+    return recovery
+
+
+def next_recording_attempt(connection, session_id: str, question_uid: str) -> int:
+    return connection.execute("""SELECT COALESCE(MAX(attempt_number),0) + 1 FROM speech_transcriptions
+        WHERE session_id=? AND question_uid=? AND consumed=0""", (session_id, question_uid)).fetchone()[0]
 
 
 def _now() -> str:
@@ -43,6 +74,7 @@ def transcription_context(
                     admit_recording(connection, session)
             except ValueError as exc:
                 raise TranscriptionError(str(exc)) from exc
+        attempt_number = next_recording_attempt(connection, session_id, session["current_question_uid"]) if session else 1
     if not session or session["user_id"] != user_id:
         raise TranscriptionError("Không tìm thấy phiên phỏng vấn phù hợp")
     if session["status"] != "active" or not session["current_question_json"]:
@@ -63,6 +95,7 @@ def transcription_context(
         "question_uid": session["current_question_uid"],
         "answer_mode": session["answer_mode"],
         "grading_strategy": session["grading_strategy"],
+        "next_attempt_number": attempt_number,
         "language": session["language"],
         "question_text": str(question.get("question") or "").strip(),
         **transcription_vocabulary(question),
@@ -198,6 +231,7 @@ def save_transcription(
     retry_reason: str | None = None,
     transcription_id: str | None = None,
     audio_source_path: Path | None = None,
+    enforce_quality: bool = False,
 ) -> str:
     transcription_id = transcription_id or str(uuid.uuid4())
     relative_audio_path: str | None = None
@@ -240,7 +274,7 @@ def save_transcription(
                 return transcription_id
             session = connection.execute(
                 """
-                SELECT status, current_question_uid FROM interview_sessions
+                SELECT status, current_question_uid, interview_mode FROM interview_sessions
                 WHERE session_id = ? AND user_id = ?
                 """,
                 (session_id, user_id),
@@ -267,6 +301,8 @@ def save_transcription(
                 (int(row["attempt_number"] or 1) for row in previous_rows),
                 default=0,
             ) + 1
+            if attempt_number > MAX_RECORDING_ATTEMPTS:
+                raise TranscriptionError(RETAKE_LIMIT_MESSAGE)
             allowed_reasons = {
                 "transcript_still_incorrect",
                 "candidate_spoke_incorrectly",
@@ -290,6 +326,17 @@ def save_transcription(
                     "supersedes": [row["transcription_id"] for row in previous_rows],
                 },
             }
+            if enforce_quality:
+                unclear = bool(not corrected_text.strip() or metadata.get("needs_retry")
+                               or metadata.get("transcript_status") == "needs_review")
+                recovery = {"action": "confirm", "quality_failed": unclear, **retake_status(attempt_number)}
+                if unclear:
+                    reasons = metadata.get("quality_reasons") or metadata.get("quality_warnings") or []
+                    recovery["reason"] = next((text for text in reasons if isinstance(text, str) and text.strip()),
+                                              "Bản chép lời còn đoạn chưa đủ rõ.")
+                    recovery = recording_recovery({"recording_recovery": recovery}, attempt_number=attempt_number,
+                                                  interview_mode=session["interview_mode"])
+                metadata_payload["recording_recovery"] = recovery
             connection.execute(
                 """
                 INSERT INTO speech_transcriptions (
@@ -352,7 +399,7 @@ def transcription_attempt_status(
     with database(database_path) as connection:
         row = connection.execute(
             """
-            SELECT t.attempt_number, t.retry_reason, t.accepted, t.consumed, t.confirmed_at,
+            SELECT t.attempt_number, t.retry_reason, t.accepted, t.consumed, t.confirmed_at, t.metadata_json,
                    s.status, s.interview_mode, s.exam_round_id,
                    s.current_question_uid=t.question_uid AS current_question
             FROM speech_transcriptions t JOIN interview_sessions s ON s.session_id=t.session_id
@@ -363,12 +410,17 @@ def transcription_attempt_status(
         recording_allowed = bool(row and exam_is_open(connection, row))
     if not row:
         raise TranscriptionError("Không tìm thấy lần ghi âm vừa lưu.")
+    attempt_number = int(row["attempt_number"] or 1)
     return {
-        "attempt_number": int(row["attempt_number"] or 1),
+        "attempt_number": attempt_number,
+        **retake_status(attempt_number),
         "retry_reason": row["retry_reason"],
         "stage": "confirmed" if row["consumed"] else "draft" if row["accepted"] else "superseded",
         "confirmed_at": row["confirmed_at"],
-        "can_retry": bool(row["accepted"] and not row["consumed"] and row["status"] == "active" and row["current_question"] and recording_allowed),
+        "recovery": recording_recovery(json_object(row["metadata_json"]), recording_allowed=recording_allowed,
+            attempt_number=attempt_number if not row["consumed"] else None, interview_mode=row["interview_mode"]),
+        "can_retry": bool(row["accepted"] and not row["consumed"] and row["status"] == "active"
+                          and row["current_question"] and recording_allowed and attempt_number < MAX_RECORDING_ATTEMPTS),
         "allowed_retry_reasons": [
             "transcript_still_incorrect",
             "candidate_spoke_incorrectly",
@@ -394,10 +446,17 @@ def draft_transcription(database_path: Path, *, session_id: str, user_id: int,
         pending = connection.execute("""SELECT 1 FROM speech_jobs WHERE session_id=? AND question_uid=?
             AND state IN ('queued','processing') LIMIT 1""", (session_id, session["current_question_uid"])).fetchone()
         audio_saved = bool(row and audio_exists(audio_storage_dir or database_path.parent / "audio", row["audio_path"]))
-        can_confirm = bool(row and not pending and audio_saved)
+        can_open = exam_is_open(connection, session)
+        metadata = json_object(row["metadata_json"]) if row else {}
+        attempt_number = int(row["attempt_number"] or 1) if row else 0
+        recovery = recording_recovery(metadata, recording_allowed=can_open,
+            attempt_number=attempt_number, interview_mode=session["interview_mode"])
+        can_confirm = bool(row and not pending and audio_saved and recovery["action"] != "retake")
         error = None
         if row and not audio_saved:
             error = "Không tìm thấy voice tạm; hãy ghi âm lại trước khi xác nhận"
+        elif row and recovery["action"] == "retake":
+            error = recovery.get("reason", "Bản chép lời còn đoạn chưa đủ rõ.")
         if can_confirm:
             try:
                 submission_admission(connection, session, row["transcription_id"])
@@ -407,28 +466,24 @@ def draft_transcription(database_path: Path, *, session_id: str, user_id: int,
             mic_ready = bool(json.loads(session["mic_check_result_json"] or "{}").get("ready"))
         except (TypeError, ValueError, AttributeError):
             mic_ready = False
-        can_record = exam_is_open(connection, session) and mic_ready
+        can_record = can_open and mic_ready and attempt_number < MAX_RECORDING_ATTEMPTS
     draft = None
     if row:
-        try:
-            metadata = json.loads(row["metadata_json"] or "{}")
-            if not isinstance(metadata, dict):
-                metadata = {}
-        except (TypeError, ValueError):
-            metadata = {}
         draft = {"transcription_id": row["transcription_id"], "question_uid": row["question_uid"],
                  "text": row["corrected_text"].strip(), "raw_text": row["raw_text"],
                  "preview_sha256": transcript_sha256(row["corrected_text"]),
-                 "attempt_number": row["attempt_number"], "stage": "draft",
+                 "attempt_number": attempt_number, **retake_status(attempt_number), "stage": "draft",
                  "requires_confirmation": True, "transcript_editable": False,
                  "audio_sha256": row["audio_sha256"],
                  "audio_saved": audio_saved,
+                 "recording_recovery": recovery,
                  "transcript_status": metadata.get("transcript_status"),
                  "quality_warnings": metadata.get("quality_warnings", []),
                  "uncertain_spans": metadata.get("uncertain_spans", []),
                  "correction_applied": metadata.get("correction_applied", False),
                  "correction_rejected_reason": metadata.get("correction_rejected_reason")}
     return {"draft": draft, "can_confirm": can_confirm, "can_record": can_record,
+            **retake_status(attempt_number),
             "recording_in_progress": bool(pending), "confirmation_error": error}
 
 
@@ -450,7 +505,7 @@ def verified_voice_answer(
     with database(database_path) as connection:
         row = connection.execute(
             """
-            SELECT corrected_text, confidence, metadata_json,audio_path,audio_sha256 FROM speech_transcriptions
+            SELECT corrected_text, confidence, metadata_json,audio_path,audio_sha256,attempt_number FROM speech_transcriptions
             WHERE transcription_id = ? AND session_id = ? AND user_id = ?
               AND question_uid = ? AND accepted = 1 AND consumed = 0
             """,
@@ -468,6 +523,7 @@ def verified_voice_answer(
         "text": str(row["corrected_text"]).strip(),
         "confidence": float(row["confidence"] or 0.0),
         "metadata": metadata if isinstance(metadata, dict) else {},
+        "attempt_number": int(row["attempt_number"] or 1),
         "audio_path": row["audio_path"],
         "audio_sha256": row["audio_sha256"],
     }

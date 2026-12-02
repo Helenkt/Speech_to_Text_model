@@ -4,8 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 import math
 
-from app.services.rubric_contract import rubric_hash, validate_rubric_points
-from app.services.assessment_feedback import normalize_assessments
+from app.services.rubric_scoring import RubricScorer
 
 
 SCALE = 10
@@ -22,57 +21,24 @@ def question_breakdown(question: dict, evaluation: dict, *, completed: bool) -> 
     result = {"scale": SCALE, "score": None, "status": "pending" if pending else "insufficient_evidence",
               "confirmed_points": 0.0, "possible_score_interval": [0.0, float(SCALE)],
               "criteria": [], "resolved_criterion_count": 0, "unresolved_criterion_count": 0,
+              "temporary_score": None, "uncertain_weight_percent": None, "uncertainty_flag": False,
               "confidence_is_accuracy": False}
-    points = question.get("key_points")
-    weights = question.get("key_point_weights")
-    if weights is None:
-        weights = {}
     try:
-        validate_rubric_points(points, weights)
-        rubric_sha = rubric_hash(question)
+        scorer = RubricScorer(question)
     except (ValueError, KeyError, TypeError):
         return {**result, "status": "invalid_rubric"}
-    weights = {p: weights.get(p, 1.0) for p in points}
-    raw = normalize_assessments(evaluation.get("point_assessments"))
-    valid = (isinstance(raw, list) and len(raw) == len(points)
-             and all(isinstance(item, dict) and isinstance(item.get("point"), str) for item in raw)
-             and {item["point"] for item in raw} == set(points))
-    assessments = {item["point"]: item for item in raw} if valid else {}
-    snapshot = question.get("rubric_snapshot") or {}
-    atomic = {item["claim"]: item for item in snapshot.get("contract", {}).get("criteria", [])}
     blocked_audio = evaluation.get("recognition_status") == "needs_review"
-    total = sum(weights.values())
-    lower = upper = 0.0
-    for point in points:
-        item = assessments.get(point, {})
-        status = item.get("status", "unresolved")
-        if (pending or blocked_audio or item.get("needs_review") or not isinstance(status, str)
-                or status not in {"met", "partial", "missing", "contradicted"}
-                or (point in atomic and status == "partial")):
-            status = "unresolved"
-        maximum = SCALE * weights[point] / total
-        credit = {"met": 1.0, "partial": 0.5, "missing": 0.0, "contradicted": 0.0}.get(status)
-        earned = maximum * credit if credit is not None else None
-        lower += earned if earned is not None else 0
-        upper += earned if earned is not None else maximum
-        result["criteria"].append({"point": point, "criterion_id": atomic.get(point, {}).get("id"),
-            "weight": weights[point], "max_points": round(maximum, 4), "status": status,
-            "credit_policy": "binary" if point in atomic else "legacy_status_credit",
-            "earned_points": round(earned, 4) if earned is not None else None,
-            "needs_verification": credit is None, "reason": item.get("reason", "")})
-    unresolved = sum(item["needs_verification"] for item in result["criteria"])
-    result.update(rubric_sha256=rubric_sha, confirmed_points=round(lower, 2),
-                  possible_score_interval=[round(lower, 2), round(upper, 2)],
-                  resolved_criterion_count=len(points) - unresolved, unresolved_criterion_count=unresolved)
+    result = scorer.score(evaluation.get("point_assessments"), pending=pending, blocked_audio=blocked_audio)
+    result.update(score=None, status="pending" if pending else "insufficient_evidence")
     final = evaluation.get("final_score")
-    eligible = (not pending and not blocked_audio and unresolved == 0
+    eligible = (result["decision_state"] == "graded"
                 and not evaluation.get("score_provisional")
                 and valid_score(final))
     if eligible:
-        if abs(final / SCALE - lower) <= .011:
+        if abs(final / SCALE - result["confirmed_points"]) <= .011:
             result.update(score=round(final / SCALE, 2), status="final")
         else:
-            result["status"] = "score_mismatch"
+            result.update(status="score_mismatch", temporary_score=None)
     return result
 
 
@@ -99,11 +65,15 @@ def practice_summary(answers: list[dict], *, completed: bool) -> dict:
     def aggregate(rows):
         count = len(rows)
         finalized = [row["score"] for row in rows if row["status"] == "final"]
+        numeric = [row["score"] if row["status"] == "final" else row.get("temporary_score") for row in rows]
         complete = completed and count > 0 and len(finalized) == count
         pending = not completed or any(row["status"] == "pending" for row in rows)
         return {"scale": SCALE, "score": round(sum(finalized) / count, 2) if complete else None,
+                "temporary_score": round(sum(numeric) / count, 2) if
+                    completed and count and all(value is not None for value in numeric) else None,
                 "status": "final" if complete else "pending" if pending else "insufficient_evidence",
-                "question_count": count, "scored_question_count": len(finalized),
+                "question_count": count, "processed_question_count": sum(row["status"] != "pending" for row in rows),
+                "scored_question_count": len(finalized),
                 "unscored_question_count": count - len(finalized),
                 "scored_only_average": round(sum(finalized) / len(finalized), 2) if finalized else None,
                 "confirmed_points": round(sum(row["confirmed_points"] for row in rows) / count, 2) if count else 0.0,

@@ -6,12 +6,12 @@ const script = fs.readFileSync(process.argv[2], 'utf8');
 const html = fs.readFileSync(process.argv[3], 'utf8');
 const fixtures = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
 
-function setup(name = 'processing') {
+function setup(name = 'processing', { renderDetail = false } = {}) {
   const classes = () => ({add() {}, remove() {}, contains() {return false;}, toggle() {}});
   const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(match => [match[1], {
     id: match[1], value: '', textContent: '', innerHTML: '', dataset: {}, style: {},
     classList: classes(), querySelectorAll() {return [];}, setAttribute() {}, removeAttribute() {},
-    pause() {}, open: false,
+    pause() {}, closest() {return null;}, open: false,
   }]));
   const timers = new Map(), calls = [];
   let serial = 0;
@@ -20,14 +20,14 @@ function setup(name = 'processing') {
   const context = vm.createContext({document, console, window: {scrollTo() {}},
     setTimeout(callback, delay) {const id = ++serial; timers.set(id, {callback, delay}); return id;},
     clearTimeout(id) {timers.delete(id);}});
-  vm.runInContext(script + '\nglobalThis.ui = {state, renderResults, loadTeacherWorkspace, showView,' +
+  vm.runInContext(script + '\nglobalThis.ui = {state, renderResults, renderReviewDetail, loadTeacherWorkspace, showView,' +
     'scheduleTeacherWorkspaceRefresh, stopTeacherWorkspaceRefresh, setApi(fn) {api = fn;},' +
     'simplifyDetail() {renderReviewQueue = () => {}; renderReviewDetail = () => {};}};', context);
   const ui = context.ui;
   ui.state.user = {user_id: 1, role: 'teacher'};
   ui.state.activeViewId = 'teacherResultsView';
   ui.state.results = [structuredClone(fixtures[name])];
-  ui.simplifyDetail();
+  if (!renderDetail) ui.simplifyDetail();
   ui.setApi(async path => {
     calls.push(path);
     return path === '/api/teacher/results' ? {results: [structuredClone(fixtures.complete)]} : {answers: [], score_threshold: 50};
@@ -57,6 +57,22 @@ test('An empty attempt remains ungraded', () => {
   const {ui, nodes} = setup('empty'); ui.renderResults();
   assert.match(nodes.get('teacherResultRows').innerHTML, /Chưa chốt/);
   assert.doesNotMatch(nodes.get('teacherResultRows').innerHTML, /<strong>0\/100/);
+});
+
+test('The teacher sees provisional rubric points and real zero scores distinctly', () => {
+  const {ui, nodes} = setup('processing', {renderDetail: true});
+  const item = {answer_id: 1, session_id: 'test', strong_review_ready: true, review_ai_score: 0};
+  ui.state.reviewQueue = [item];
+  ui.state.selectedReviewAnswerId = '1';
+  for (const [breakdown, label] of [
+    [{score: null, temporary_score: null}, 'Chưa đủ căn cứ'],
+    [{score: null, temporary_score: 4}, '40/100 tạm tính'],
+    [{score: 0, temporary_score: null}, '0/100'],
+  ]) {
+    item.review_score_breakdown = breakdown;
+    ui.renderReviewDetail();
+    assert.equal(nodes.get('reviewAiScore').textContent, label);
+  }
 });
 
 test('AI progress and interruption come from backend fields', () => {

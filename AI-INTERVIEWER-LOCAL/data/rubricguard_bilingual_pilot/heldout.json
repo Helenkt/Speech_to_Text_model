@@ -1,0 +1,82 @@
+[
+  {
+    "question_id": "Q_AI_003", "split": "validation",
+    "vi": ["Tác nhân nhận thông tin qua cảm biến và tác động lên môi trường qua bộ tác động.", "Nó quan sát xung quanh bằng cảm biến rồi dùng cơ cấu chấp hành để làm thay đổi môi trường.", "Tác nhân nhận tín hiệu từ các cảm biến gắn trên nó.", "Bộ tác động thu thông tin từ môi trường, còn cảm biến thực hiện hành động."],
+    "en": ["An agent senses the environment with sensors and acts on it with actuators.", "The sensors tell it what is happening around it and the actuators carry out its response.", "An agent gets input from its sensors.", "Actuators supply observations and sensors execute the agent's actions."]
+  },
+  {
+    "question_id": "Q_AI_013", "split": "validation",
+    "vi": ["Môi trường tĩnh không tự thay đổi trong khi tác nhân đang cân nhắc hành động.", "Trong thời gian tác nhân nghĩ bước tiếp theo, tình hình vẫn giữ nguyên.", "Tác nhân cần chọn một hành động tiếp theo.", "Môi trường tĩnh vẫn có thể tự biến đổi trong lúc tác nhân đang tính xem nên làm gì."],
+    "en": ["A static environment does not change while the agent deliberates.", "Things stay as they are for the duration of the agent's decision.", "The agent picks its next move.", "The defining feature of a static environment is that it can change while the agent is thinking."]
+  },
+  {
+    "question_id": "Q_AI_006", "split": "test",
+    "vi": ["Tác nhân phản xạ đơn giản chọn hành động chỉ theo nhận thức hiện tại và luật điều kiện–hành động.", "Nó thấy gì ngay lúc này thì tra luật tương ứng rồi làm, không phải nhớ lần trước.", "Nó sẽ thực hiện một hành động khi nhận đầu vào.", "Nó quyết định theo chuỗi quan sát đã lưu và không dùng thông tin vừa nhận."],
+    "en": ["A simple reflex agent chooses actions only from the current percept and condition-action rules.", "It checks what it sees now, matches a rule and acts without looking back at earlier observations.", "The agent performs an action after it receives some input.", "A simple reflex agent relies on its stored percept history rather than on what it senses now."]
+  },
+  {
+    "question_id": "Q_AI_010", "split": "test",
+    "vi": ["Critic đánh giá hiệu suất của tác nhân và Learning Element dùng phản hồi đó để cải thiện thành phần chọn hành động.", "Critic xem tác nhân làm tốt tới đâu rồi báo lại để bộ phận học điều chỉnh cách chọn hành động.", "Critic nhận xét tác nhân đang làm tốt hay chưa.", "Learning Element chấm hiệu suất rồi đưa phản hồi để Critic học và sửa cách chọn hành động."],
+    "en": ["The critic evaluates performance and the learning element uses its feedback to improve action selection.", "The critic tells the learner how well it did, so the learner can make the action selector better.", "The critic assesses how well the agent is doing.", "The learning element rates performance and the critic uses that rating to learn better action selection."]
+  },
+  {
+    "question_id": "Q_DB1_005", "split": "validation",
+    "vi": ["Trong quan hệ một-một, mỗi thể hiện ở cả hai phía liên kết tối đa một thể hiện phía còn lại.", "Một bản ghi bên này đi với nhiều nhất một bản ghi bên kia. Xét chiều ngược lại cũng thế.", "Từng phía có thể có quy định riêng về việc tham gia bắt buộc hay tùy chọn.", "Trong quan hệ một-một, cùng một đối tượng bên A có thể liên kết đồng thời với nhiều đối tượng bên B."],
+    "en": ["A one-to-one relationship permits at most one related instance in either direction.", "From either end you can follow the link to no more than one record at the other end.", "Optional participation is a separate constraint.", "A one-to-one relationship lets one object on side A link to several objects on side B at the same time."]
+  },
+  {
+    "question_id": "Q_DB1_013", "split": "validation",
+    "vi": ["WHERE giữ các dòng thỏa điều kiện trong câu lệnh SELECT.", "Nó xét biểu thức điều kiện rồi chỉ cho các bản ghi đạt điều kiện đi tiếp.", "SELECT trả về dữ liệu từ bảng.", "WHERE giữ các dòng không thỏa điều kiện và bỏ các dòng thỏa điều kiện."],
+    "en": ["WHERE keeps rows that satisfy the condition in a SELECT query.", "Only records that pass the predicate make it through the WHERE filter.", "A SELECT query returns data from a table.", "WHERE keeps rows failing the predicate and removes the matching rows."]
+  },
+  {
+    "question_id": "Q_DB1_006", "split": "test",
+    "vi": ["Trong quan hệ một-nhiều từ A sang B, một A liên kết được nhiều B, mỗi B liên kết tối đa một A.", "Bên A có thể đi với cả một nhóm B. Nhìn từ một B thì chỉ có nhiều nhất một A tương ứng.", "Việc có bắt buộc tồn tại liên kết hay không do nghiệp vụ quy định.", "Một A chỉ đi với tối đa một B, còn mỗi B có thể liên kết đồng thời nhiều A."],
+    "en": ["In a one-to-many relationship from A to B, an A can link to many B instances, but a B can link to at most one A.", "Start at A and you might see a bunch of B records. Start at a B record and there is at most one A back.", "Whether a relationship is optional depends on the business rules.", "Each A can link to at most one B and each B can point to many A records at once."]
+  },
+  {
+    "question_id": "Q_DB1_010", "split": "test",
+    "vi": ["Giá trị khóa chính không được NULL và phải duy nhất giữa các dòng.", "Hai dòng không dùng chung giá trị khóa chính được, và khóa của dòng nào cũng phải có giá trị.", "Khóa chính có thể gồm nhiều cột.", "Khóa chính cho phép để NULL và có thể dùng lặp cùng một giá trị ở nhiều dòng."],
+    "en": ["Primary key values must be non-null and unique across rows.", "Every row has to have a key value and no two rows are allowed to share it.", "A primary key can consist of more than one column.", "Primary keys can be NULL and the same primary key value can be reused on multiple rows."]
+  },
+  {
+    "question_id": "Q_DSA_007", "split": "validation",
+    "vi": ["Chèn vào đầu danh sách liên kết đơn chỉ cần cập nhật một số cố định con trỏ nên có độ phức tạp O(1).", "Trỏ nút mới tới nút đầu cũ rồi đổi head. Mất chừng ấy thao tác dù danh sách có dài hơn.", "Mỗi nút của danh sách liên kết đơn chứa một liên kết tới nút sau.", "Chèn vào đầu danh sách liên kết đơn phải dịch hết các nút cũ, nên độ phức tạp là O(n)."],
+    "en": ["Insertion at the head of a singly linked list is O(1) because it requires a fixed number of pointer updates.", "Set the new node's next to the old head and move the head pointer. The length does not affect the work.", "A node in a singly linked list has a link to the next node.", "To insert at the head, shift every existing node, which takes O(n) time."]
+  },
+  {
+    "question_id": "Q_DSA_008", "split": "validation",
+    "vi": ["Stack lấy ra phần tử được đưa vào sau cùng trước tiên.", "Mình đặt A rồi đặt B lên trên. Lần pop đầu tiên ra B.", "Push thêm phần tử vào đỉnh stack.", "Đặt A trước B vào stack rồi pop thì A sẽ ra trước B."],
+    "en": ["A stack removes the most recently inserted element first.", "Push A, then B. The first pop returns B.", "Push adds an element to the top of the stack.", "Push A, then B. A is the first element returned by pop."]
+  },
+  {
+    "question_id": "Q_DSA_018", "split": "test",
+    "vi": ["Binary Search bỏ khoảng một nửa ứng viên sau mỗi lần so sánh với phần tử giữa.", "Xem giá trị chính giữa rồi quyết định chỉ tìm tiếp ở nửa trái hay nửa phải.", "Mảng cần có thứ tự để tìm nhị phân.", "Tìm nhị phân bỏ đúng một phần tử sau mỗi lần so sánh, còn hai nửa đều phải tìm tiếp."],
+    "en": ["Each midpoint comparison in binary search eliminates approximately half the remaining candidates.", "Compare to the middle, then continue in just the left half or just the right half.", "Binary search expects the array to be sorted.", "Each binary search comparison discards just the midpoint, and both halves still need to be searched."]
+  },
+  {
+    "question_id": "Q_DSA_020", "split": "test",
+    "vi": ["Trong BST, các khóa bên trái nhỏ hơn nút hiện tại và các khóa bên phải lớn hơn nó.", "Đứng ở một nút thì phía trái toàn giá trị bé hơn, phía phải toàn giá trị lớn hơn.", "Tính chất sắp xếp giúp chọn nhánh để đi tiếp khi tìm.", "Các khóa bên trái lớn hơn nút đang xét, còn các khóa bên phải nhỏ hơn."],
+    "en": ["In a BST, left subtree keys are smaller than the current key and right subtree keys are larger.", "For any node, smaller values go on the left and bigger values on the right.", "The ordering lets a search pick which branch to follow.", "In a BST, greater keys go in the left subtree and smaller keys go in the right subtree."]
+  },
+  {
+    "question_id": "Q_OOP1_001", "split": "validation",
+    "vi": ["Lớp là bản thiết kế còn đối tượng là một thể hiện cụ thể của lớp.", "Mình định nghĩa cái khuôn chung bằng class, rồi tạo từng object riêng từ cái khuôn đó.", "Từ cùng một lớp có thể tạo nhiều đối tượng.", "Đối tượng là khuôn mẫu, còn lớp là từng thể hiện được tạo từ đối tượng đó."],
+    "en": ["A class is a blueprint and an object is a concrete instance of that class.", "I write the general recipe once as a class and create each individual object from that recipe.", "One class can produce multiple objects.", "An object is a blueprint and a class is an individual instance created from that object."]
+  },
+  {
+    "question_id": "Q_OOP1_007", "split": "validation",
+    "vi": ["Các constructor nạp chồng phải khác nhau về số lượng hoặc kiểu tham số.", "Viết nhiều hàm tạo được, miễn là chúng phân biệt được bằng số đối số hoặc kiểu của chúng.", "Các constructor đều dùng để khởi tạo đối tượng.", "Hai constructor có cùng số lượng và kiểu tham số theo cùng thứ tự vẫn nạp chồng được chỉ bằng cách đổi tên tham số."],
+    "en": ["Overloaded constructors must differ in parameter count or types.", "You can write more than one constructor as long as the number or types of arguments distinguish them.", "Constructors initialize objects.", "Constructor overloads can have identical parameter counts and types in the same order and differ only by parameter names."]
+  },
+  {
+    "question_id": "Q_OOP1_011", "split": "test",
+    "vi": ["Getter đọc giá trị thuộc tính, còn setter cập nhật giá trị thuộc tính.", "Lấy giá trị ra thì gọi getter. Muốn gán một giá trị mới thì gọi setter.", "Dùng các phương thức truy cập giúp mình kiểm tra tính hợp lệ của dữ liệu.", "Getter để gán giá trị mới vào thuộc tính, setter thì lấy giá trị đang lưu ra."],
+    "en": ["A getter reads a property value and a setter changes it.", "If I want to see the current value I call the getter, and to assign a new one I call the setter.", "Access methods let the class validate input.", "A getter assigns the new value, while a setter reads and returns the current value."]
+  },
+  {
+    "question_id": "Q_OOP1_014", "split": "test",
+    "vi": ["Trường static thuộc về lớp và được chia sẻ giữa các đối tượng của lớp.", "Hai đối tượng dùng chung một biến static, tạo thêm đối tượng cũng không sinh một bản riêng.", "Thành viên static có thể được gọi qua tên lớp.", "Mỗi đối tượng giữ một bản riêng của trường static. Đổi giá trị ở đối tượng này không ảnh hưởng đối tượng kia."],
+    "en": ["A static field belongs to the class and is shared by its instances.", "Both objects see the same class variable, and creating a third object does not copy it.", "A static member can be accessed by the class name.", "Every object gets a separate copy of a static field, so changing it through one object never affects the other."]
+  }
+]

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS questions (
     question TEXT NOT NULL,
     reference_answer TEXT NOT NULL,
     key_points_json TEXT NOT NULL,
+    key_point_weights_json TEXT,
     source_name TEXT NOT NULL,
     verification_status TEXT NOT NULL DEFAULT 'unverified',
     active INTEGER NOT NULL DEFAULT 1,
@@ -164,6 +165,9 @@ CREATE TABLE IF NOT EXISTS interview_answers (
     review_ai_feedback TEXT,
     review_ai_evaluation_json TEXT,
     review_ai_at TEXT,
+    auto_review_error TEXT,
+    auto_review_pending INTEGER NOT NULL DEFAULT 0,
+    base_retry_pending INTEGER NOT NULL DEFAULT 0,
     reviewed_by INTEGER,
     reviewed_at TEXT,
     created_at TEXT NOT NULL,
@@ -242,6 +246,15 @@ CREATE TABLE IF NOT EXISTS answer_reviews (
     FOREIGN KEY (answer_id) REFERENCES interview_answers(answer_id),
     FOREIGN KEY (reviewed_by) REFERENCES users(user_id)
 );
+
+CREATE TABLE IF NOT EXISTS answer_ai_reviews (
+    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    answer_id INTEGER NOT NULL REFERENCES interview_answers(answer_id) ON DELETE CASCADE,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_answer_ai_reviews_answer ON answer_ai_reviews(answer_id, run_id);
 
 CREATE TABLE IF NOT EXISTS rubric_revisions (
     revision_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -362,6 +375,7 @@ SESSION_COLUMNS = {
     "grading_strategy": "TEXT NOT NULL DEFAULT 'per_answer'",
     "starting_difficulty_rank": "INTEGER",
     "question_plan_json": "TEXT",
+    "practice_reserves_json": "TEXT",
     "user_id": "INTEGER REFERENCES users(user_id)",
     "interview_mode": "TEXT NOT NULL DEFAULT 'practice'",
     "exam_round_id": "TEXT REFERENCES exam_rounds(exam_round_id)",
@@ -402,6 +416,8 @@ def _migrate_existing_database(connection: sqlite3.Connection) -> None:
     question_columns = {row["name"] for row in connection.execute("PRAGMA table_info(questions)")}
     if "bank_scope" not in question_columns:
         connection.execute("ALTER TABLE questions ADD COLUMN bank_scope TEXT NOT NULL DEFAULT 'learning'")
+    if "key_point_weights_json" not in question_columns:
+        connection.execute("ALTER TABLE questions ADD COLUMN key_point_weights_json TEXT")
     connection.execute("""UPDATE questions SET bank_scope='test'
         WHERE source_name='cau_hoi_import.json' AND subject GLOB 'CTX[0-9][0-9] -*'
           AND bank_scope='learning'""")
@@ -460,6 +476,9 @@ def _migrate_existing_database(connection: sqlite3.Connection) -> None:
         "review_ai_feedback": "TEXT",
         "review_ai_evaluation_json": "TEXT",
         "review_ai_at": "TEXT",
+        "auto_review_error": "TEXT",
+        "auto_review_pending": "INTEGER NOT NULL DEFAULT 0",
+        "base_retry_pending": "INTEGER NOT NULL DEFAULT 0",
         "reviewed_by": "INTEGER",
         "reviewed_at": "TEXT",
     }

@@ -70,3 +70,4 @@ class TeacherAnswerReviewRequest(BaseModel):
     action: Literal["accept_ai", "manual"] = "manual"
     score: float | None = Field(default=None, ge=0, le=100, strict=True, allow_inf_nan=False)
     feedback: str = Field(default="", max_length=2_000)
+    expected_review_ai_at: str | None = Field(default=None, max_length=80)

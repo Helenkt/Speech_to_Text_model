@@ -259,7 +259,7 @@ def test_no_llm_is_called_for_deferred_correction(test_settings):
     result = asyncio.run(correct_transcript(test_settings, "some uncertain speech", language="en", approved_terms=[],
         uncertain_spans=["uncertain speech"], ensure_model=forbidden, allow_llm=False))
     assert result["corrected_text"] == "some uncertain speech"
-    assert result["correction_deferred"]
+    assert result["correction_engine"] == "local-only"
 
 
 def test_partial_failure_retries_only_unprocessed_answers(test_settings, monkeypatch):
@@ -375,7 +375,7 @@ def test_api_recording_then_background_grading_is_responsive(client, login_candi
                         "speech_duration_seconds": 3, "average_no_speech_probability": .01}}
     monkeypatch.setattr(main, "transcribe_bytes", transcribe)
     async def correction(settings, text, **kwargs):
-        assert kwargs["allow_llm"] is True
+        assert kwargs["allow_llm"] is False
         return await correct_transcript(settings, text, **kwargs)
     monkeypatch.setattr(main, "correct_transcript", correction)
     entered, release = threading.Event(), threading.Event()

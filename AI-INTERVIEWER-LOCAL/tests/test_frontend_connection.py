@@ -128,5 +128,5 @@ def test_http_review_updates_the_list_and_report_consistently(tmp_path):
         assert completed['final_score'] == report['summary']['average_score'] == 70
         assert completed['scored_answer_count'] == report['summary']['scored_answer_count'] == 2
         assert completed['score_status'] == 'final'
-        assert '/static/app.js?v=1.18.11' in client.get('/').text
-        assert client.get('/static/app.js?v=1.18.11').status_code == 200
+        assert '/static/app.js?v=1.18.15' in client.get('/').text
+        assert client.get('/static/app.js?v=1.18.15').status_code == 200

@@ -1,0 +1,82 @@
+[
+  {
+    "question_id": "Q_AI_017",
+    "vi": ["BFS mở rộng các nút ở độ sâu nhỏ trước rồi mới đến độ sâu lớn hơn.", "Từ điểm bắt đầu, duyệt hết nhóm cách một bước rồi mới sang nhóm cách hai bước.", "BFS giữ các nút chờ xử lý trong hàng đợi.", "BFS xử lý nút ở xa điểm bắt đầu nhất trước, rồi quay dần về những nút nông hơn."],
+    "en": ["BFS expands shallower nodes before deeper nodes.", "Visit everything one step away before moving on to nodes two steps away.", "BFS stores pending nodes in a queue.", "BFS goes to the deepest pending node first, then works back toward the shallower nodes."]
+  },
+  {
+    "question_id": "Q_AI_021",
+    "vi": ["Hàm heuristic h(n) ước lượng chi phí từ nút n đến đích.", "Nó đoán còn tốn khoảng bao nhiêu để đi từ vị trí đang xét tới mục tiêu.", "Heuristic sử dụng thông tin riêng của bài toán.", "h(n) tính phần đường đã đi từ điểm xuất phát đến n, tức là chi phí tích lũy đến thời điểm hiện tại."],
+    "en": ["The heuristic h(n) estimates the remaining cost from node n to the goal.", "It guesses how much travel is left if you start at the node you are looking at.", "A heuristic can use knowledge specific to the problem.", "h(n) is the exact cost you have already paid to reach n from the starting node."]
+  },
+  {
+    "question_id": "Q_AI_024",
+    "vi": ["Hill Climbing chuyển sang láng giềng tốt hơn và dừng nếu không có láng giềng tốt hơn.", "Nó leo sang bước gần mà làm giá trị tăng lên. Khi nhìn quanh mà không có bước nào tăng nữa thì dừng.", "Thuật toán chỉ cần giữ ít thông tin trong bộ nhớ.", "Hill Climbing ưu tiên đi sang trạng thái có điểm thấp hơn và tiếp tục đi xuống dù có láng giềng tốt hơn."],
+    "en": ["Hill climbing moves to a better neighbor and stops if none improves the current state.", "It takes a nearby step that improves the objective. When no nearby step helps, it is done.", "The procedure has low memory use.", "It takes a worse neighbor before any better one and keeps descending while improvements are available."]
+  },
+  {
+    "question_id": "Q_AI_027",
+    "vi": ["Trong cây trò chơi, nút biểu diễn trạng thái còn cạnh biểu diễn nước đi.", "Mỗi vị trí của bàn chơi là một nút. Một nước hợp lệ nối nó đến vị trí sau khi đi.", "Các tầng có thể tương ứng với lượt của những người chơi khác nhau.", "Nút chính là nước đi, còn đường nối giữa hai nút mới là trạng thái của bàn chơi."],
+    "en": ["In a game tree, nodes represent game states and edges represent moves.", "Positions sit at the vertices. Taking a legal move follows an edge to the next position.", "Players alternate turns at successive levels.", "A vertex stands for the move itself and the connecting edge is the position of the board."]
+  },
+  {
+    "question_id": "Q_DB1_023",
+    "vi": ["ORDER BY sắp xếp các dòng kết quả theo một hoặc nhiều cột được chỉ định.", "Nó thay đổi thứ tự hiển thị của bản ghi dựa trên các cột mình chọn.", "ORDER BY là một mệnh đề có thể xuất hiện trong truy vấn.", "ORDER BY loại bớt các dòng có giá trị không thỏa điều kiện, còn thứ tự dòng thì giữ nguyên."],
+    "en": ["ORDER BY sorts result rows using the specified columns.", "It rearranges the output rows according to the values in the selected sort columns.", "ORDER BY is part of a query.", "ORDER BY removes rows that fail a predicate and keeps the remaining rows in their original order."]
+  },
+  {
+    "question_id": "Q_DB1_025",
+    "vi": ["COUNT(*) đếm tất cả các dòng trong tập kết quả.", "Từng bản ghi kết quả góp một vào số đếm, kể cả nếu một số ô trong bản ghi để NULL.", "COUNT là hàm tổng hợp trong SQL.", "COUNT(*) chỉ đếm những dòng mà tất cả các cột đều khác NULL."],
+    "en": ["COUNT(*) counts every row in the result set.", "Each returned record contributes one, even when some cells in it are null.", "COUNT is an aggregate function.", "COUNT(*) includes only rows in which every single column is non-null."]
+  },
+  {
+    "question_id": "Q_DB1_029",
+    "vi": ["INNER JOIN chỉ trả về cặp dòng thỏa điều kiện ghép ở cả hai bảng.", "Có dòng bên trái mà không tìm được dòng bên phải khớp với nó thì dòng đó không xuất hiện.", "Để nối hai bảng, thường dùng điều kiện so sánh các cột liên quan.", "INNER JOIN giữ toàn bộ dòng từ bảng trái, kể cả dòng không có bản ghi khớp ở bảng phải."],
+    "en": ["An INNER JOIN returns only pairs that match the join condition across both tables.", "If a row on the left finds no matching row on the right, it is left out.", "A join may compare related columns in two tables.", "An INNER JOIN keeps every left-hand row even if there is no right-hand match for it."]
+  },
+  {
+    "question_id": "Q_DB1_038",
+    "vi": ["Một view thông thường là bảng ảo có nội dung được xác định bởi truy vấn.", "Mình đặt tên cho kết quả của câu SELECT rồi truy vấn qua tên đó như với bảng.", "View có thể giúp đơn giản hóa truy vấn cho người dùng.", "View thông thường lưu một bản sao độc lập của toàn bộ dữ liệu và không lấy nội dung từ truy vấn đã định nghĩa."],
+    "en": ["An ordinary view is a virtual table whose contents are defined by a query.", "You give the result of a SELECT a name and then query that name as if it were a table.", "A view can simplify the queries users need to write.", "An ordinary view stores an independent physical copy of the data and does not take its contents from a defining query."]
+  },
+  {
+    "question_id": "Q_DSA_003",
+    "vi": ["Truy cập mảng theo chỉ số tốn O(1) vì tính trực tiếp được địa chỉ ô.", "Biết ô thứ i thì tính offset từ ô đầu tới ngay ô đó, mảng dài thêm cũng không thêm bước.", "Một mảng có thể lưu các phần tử cùng kiểu.", "Muốn lấy ô thứ i của mảng phải đọc lần lượt i ô đầu, nên truy cập theo chỉ số tốn O(n)."],
+    "en": ["Indexed array access takes O(1) because the address is computed directly.", "Compute the offset of element i from the start and go straight there regardless of array size.", "An array can store elements of the same type.", "To read an array at index i, first scan the preceding i cells, so indexed access takes O(n)."]
+  },
+  {
+    "question_id": "Q_DSA_010",
+    "vi": ["Trường hợp cơ sở dừng đệ quy bằng cách trả kết quả mà không gọi lại hàm.", "Đến đầu vào nhỏ nhất thì trả luôn. Mình không gọi thêm một tầng ở nhánh đó.", "Một hàm đệ quy có thể gọi chính nó trên một đầu vào nhỏ hơn.", "Ở trường hợp cơ sở, hàm lại tự gọi với chính đầu vào hiện tại và tiếp tục như vậy."],
+    "en": ["The base case stops recursion by returning without another recursive call.", "At the smallest case you return the result right away instead of making another call.", "A recursive function can call itself with a smaller input.", "In the base case the function calls itself again with exactly the same input and keeps doing that."]
+  },
+  {
+    "question_id": "Q_DSA_022",
+    "vi": ["Bảng băm dùng hàm băm tính chỉ số trong mảng từ khóa.", "Đưa key vào hàm hash thì nhận được vị trí để tìm trong mảng bên trong.", "Có thể xảy ra đụng độ giữa hai khóa.", "Hàm băm tính khóa từ vị trí trong mảng. Chiều từ khóa tới vị trí không do hàm băm xử lý."],
+    "en": ["A hash table uses a hash function to compute an array index from the key.", "Give the function the key and it tells you which array slot to look in.", "Two keys may collide.", "The hash function takes the array index and reconstructs the key. It never uses the key to find the slot."]
+  },
+  {
+    "question_id": "Q_DSA_055",
+    "vi": ["Quy hoạch động lưu kết quả bài toán con để tái sử dụng khi gặp lại.", "Nếu đã giải xong một trường hợp nhỏ thì nhớ đáp số để lần sau lấy luôn.", "Có thể chia bài toán lớn thành những bài toán con.", "Quy hoạch động bỏ kết quả bài toán con và giải lại từ đầu mỗi lần gặp cùng đầu vào."],
+    "en": ["Dynamic programming stores subproblem results to reuse them.", "Once a small case has been solved, keep its result so you can look it up next time.", "A larger problem can be decomposed into subproblems.", "Dynamic programming discards a solved subproblem and recomputes it every time the same input recurs."]
+  },
+  {
+    "question_id": "Q_OOP1_012",
+    "vi": ["Trừu tượng hóa giữ các đặc điểm cốt lõi và bỏ qua chi tiết không cần thiết.", "Mình chỉ đưa ra phần cần để mô tả hay sử dụng đối tượng, các chi tiết thừa thì lược đi.", "Trừu tượng hóa là một khái niệm trong OOP.", "Trừu tượng hóa bỏ các đặc điểm quan trọng và giữ lại mọi chi tiết vụn vặt."],
+    "en": ["Abstraction keeps the essential properties and omits irrelevant details.", "Show the few things users need to reason about the object and leave the extra detail out.", "Abstraction is a concept in object-oriented programming.", "Abstraction keeps all the incidental details and hides the essential properties of the object."]
+  },
+  {
+    "question_id": "Q_OOP1_013",
+    "vi": ["Trong phương thức instance, this trỏ đến đối tượng hiện tại.", "Nếu gọi hàm bằng object A thì this trong lần gọi đó chính là A.", "Có thể viết this.x khi tên biến x bị che khuất bởi tham số.", "this trỏ tới lớp cha của đối tượng gọi phương thức, không phải đối tượng đang thực thi."],
+    "en": ["In an instance method, this refers to the current object.", "When you call the method on object A, this is A for that call.", "You can qualify a field with this if a parameter shadows its name.", "this refers to the parent class instead of to the instance executing the method."]
+  },
+  {
+    "question_id": "Q_OOP1_015",
+    "vi": ["Nạp chồng phương thức dùng cùng tên nhưng danh sách tham số khác nhau.", "Hai hàm đều có thể tên là f miễn là số hoặc kiểu tham số phân biệt được chúng.", "Một lớp có thể khai báo nhiều phương thức.", "Muốn nạp chồng phải đổi tên hai phương thức. Cùng tên với danh sách tham số khác nhau thì không được."],
+    "en": ["Overloaded methods share a name and have different parameter lists.", "Two versions can both be called f if their argument lists let the language distinguish them.", "A class can declare several methods.", "To overload methods you must use different names. Sharing a name with different parameters is disallowed."]
+  },
+  {
+    "question_id": "Q_OOP1_018",
+    "vi": ["GC có thể thu hồi đối tượng không còn truy cập được, kể cả các đối tượng tham chiếu vòng với nhau.", "Hai object còn trỏ lẫn nhau nhưng không còn đường nào từ chương trình tới chúng thì GC vẫn có thể dọn cả hai.", "Bộ thu gom rác quản lý phần bộ nhớ cấp cho đối tượng.", "Chỉ cần các đối tượng còn trỏ lẫn nhau thì GC giữ chúng mãi, kể cả khi không truy cập được từ chương trình."],
+    "en": ["Garbage collection can reclaim unreachable objects, including objects in unreachable reference cycles.", "If two objects point at each other but you cannot reach either of them from the program, the collector can still free them.", "The garbage collector manages memory used by objects.", "Objects in a reference cycle cannot be reclaimed even if neither object can be reached from the program."]
+  }
+]

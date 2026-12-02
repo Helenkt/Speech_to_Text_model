@@ -6,13 +6,16 @@ import json
 import logging
 import time
 import uuid
+from contextlib import AsyncExitStack
 
 from app.database import database
 from app.services.evaluator import evaluate_answer
-from app.services.interview_engine import apply_voice_assurance
+from app.services.interview_engine import apply_voice_assurance, unscored_recording_evaluation
 from app.services.grading_queue import queue_session_grading
-from app.services.transcription_store import transcript_sha256
+from app.services.transcription_store import recording_recovery, transcript_sha256
 from app.services.assessment_feedback import has_technical_grading_failure
+from app.services.speech_to_text import SpeechToTextError
+from app.services.teacher_review import ReviewNeedsTeacher, TeacherReviewError
 
 
 log = logging.getLogger(__name__)
@@ -36,8 +39,9 @@ def _complete_resolved_jobs(connection):
 
 
 class SessionGrading:
-    def __init__(self, settings, readiness):
+    def __init__(self, settings, readiness, *, exam_review=None):
         self.settings, self.readiness = settings, readiness
+        self.exam_review = exam_review
         self.owner = str(uuid.uuid4())
         self.task = None
         self.wake = asyncio.Event()
@@ -73,7 +77,9 @@ class SessionGrading:
                                          (session_id,)).fetchone()
             job = connection.execute("SELECT state,attempts,processed_count,error,retry_after,updated_at FROM session_grading_jobs WHERE session_id=?",
                                      (session_id,)).fetchone()
-            pending, total = connection.execute("SELECT COALESCE(SUM(grading_pending),0),COUNT(*) FROM interview_answers WHERE session_id=?",
+            pending, total, awaiting_review = connection.execute("""SELECT COALESCE(SUM(grading_pending),0),COUNT(*),
+                COUNT(CASE WHEN grading_pending=1 AND auto_review_pending=1 AND base_retry_pending=0
+                AND evaluator!='voice-recovery' THEN 1 END) FROM interview_answers WHERE session_id=?""",
                                                 (session_id,)).fetchone()
             if (session and session["status"] == "completed"
                     and session["grading_strategy"] == "end_of_session" and pending and not job):
@@ -86,7 +92,8 @@ class SessionGrading:
         return {"session_id": session_id, "strategy": session["grading_strategy"],
                 "state": state, "pending_count": pending, "processed_count": total - pending,
                 "answer_count": total, "report_ready": session["status"] == "completed" and pending == 0 and state == "completed",
-                "report_available": session["status"] == "completed" and total > pending,
+                "initial_processed_count": total - pending + awaiting_review,
+                "report_available": session["status"] == "completed" and total - pending + awaiting_review > 0,
                 "can_retry": bool(job and state == "failed" and job["attempts"] < 3),
                 "retry_at": job["retry_after"] if job else None,
                 "attempts": job["attempts"] if job else 0, "error": job["error"] if job else None}
@@ -169,7 +176,7 @@ class SessionGrading:
                     WHERE session_id=? AND worker_id=? AND state='processing'""",
                     (time.time() + 30, session_id, self.owner))
 
-    async def grade(self, session_id):
+    async def grade(self, session_id, *, yield_before_review=None):
         with database(self.settings.database_path) as connection:
             session = connection.execute("SELECT * FROM interview_sessions WHERE session_id=?", (session_id,)).fetchone()
             rows = connection.execute("""SELECT a.*,t.metadata_json,t.confirmed_text_sha256 FROM interview_answers a
@@ -185,18 +192,30 @@ class SessionGrading:
                 if not current or not current["grading_pending"]:
                     continue
                 if current["reviewed_at"]:
-                    connection.execute("UPDATE interview_answers SET grading_pending=0 WHERE answer_id=?", (row["answer_id"],))
+                    connection.execute("""UPDATE interview_answers SET grading_pending=0,auto_review_pending=0,
+                        base_retry_pending=0 WHERE answer_id=?""", (row["answer_id"],))
                     continue
+            if row["auto_review_pending"] and not row["base_retry_pending"]:
+                continue
             question = json.loads(row["question_json"])
             metadata = json.loads(row["metadata_json"] or "{}")
             # Confirmation freezes the candidate's preview. Grading may not rewrite it.
             if (row["confirmed_text_sha256"]
                     and transcript_sha256(row["answer_text"]) != row["confirmed_text_sha256"]):
                 raise ValueError("Confirmed transcript fingerprint does not match")
-            evaluation = await evaluate_answer(self.settings, question, row["answer_text"],
-                ensure_model=self.readiness.ensure_llm, inference_runner=self.readiness.run_inference)
-            apply_voice_assurance(self.settings, evaluation, question, metadata, session["interview_mode"])
+            exam_voice = session["interview_mode"] == "real" and bool(row["transcription_id"])
+            needs_audio_review = exam_voice and recording_recovery(metadata)["action"] == "submit_for_review"
+            if needs_audio_review:
+                evaluation = unscored_recording_evaluation(question, for_exam=True)
+            else:
+                evaluation = await evaluate_answer(self.settings, question, row["answer_text"],
+                    ensure_model=self.readiness.ensure_llm, inference_runner=self.readiness.run_inference)
+                apply_voice_assurance(self.settings, evaluation, question, metadata, session["interview_mode"])
             technical_failure = has_technical_grading_failure(evaluation.get("point_assessments"))
+            strong_pending = (exam_voice and self.exam_review is not None and not row["auto_review_error"]
+                              and (row["auto_review_pending"] or (
+                                  not row["review_ai_at"] and (self.settings.review_auto_enabled or needs_audio_review)
+                              )))
             with database(self.settings.database_path) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 lease = connection.execute("SELECT 1 FROM session_grading_jobs WHERE session_id=? AND state='processing' AND worker_id=?",
@@ -206,7 +225,8 @@ class SessionGrading:
                 final = None if evaluation.get("score_provisional") or session["interview_mode"] == "real" else evaluation["score"]
                 changed = connection.execute("""UPDATE interview_answers SET score=?,ai_score=?,final_score=?,
                     verdict=?,matched_points_json=?,missing_points_json=?,feedback=?,confidence=?,evaluator=?,
-                    assessment_json=?,review_required=?,rubric_version=?,score_provisional=?,grading_pending=?
+                    assessment_json=?,review_required=?,rubric_version=?,score_provisional=?,grading_pending=?,
+                    auto_review_pending=?,base_retry_pending=?
                     WHERE answer_id=? AND grading_pending=1 AND reviewed_at IS NULL AND answer_text=? AND question_json=?""",
                     (evaluation["score"], evaluation["score"], final,
                      evaluation["verdict"], json.dumps(evaluation["matched_points"], ensure_ascii=False),
@@ -214,11 +234,13 @@ class SessionGrading:
                      evaluation["confidence"], evaluation["evaluator"],
                      json.dumps(evaluation.get("point_assessments", []), ensure_ascii=False),
                      int(bool(evaluation.get("review_required"))), evaluation.get("rubric_version", "key-points-v2"),
-                     int(bool(evaluation.get("score_provisional"))), int(technical_failure), row["answer_id"],
+                     int(bool(evaluation.get("score_provisional"))), int(technical_failure or strong_pending),
+                     int(strong_pending), int(technical_failure), row["answer_id"],
                      row["answer_text"], row["question_json"])).rowcount
                 if not changed:
                     # A teacher's decision made while AI was running always wins.
-                    connection.execute("UPDATE interview_answers SET grading_pending=0 WHERE answer_id=? AND reviewed_at IS NOT NULL",
+                    connection.execute("""UPDATE interview_answers SET grading_pending=0,auto_review_pending=0,
+                        base_retry_pending=0 WHERE answer_id=? AND reviewed_at IS NOT NULL""",
                                        (row["answer_id"],))
                     if connection.execute("SELECT 1 FROM interview_answers WHERE answer_id=? AND grading_pending=1",
                                           (row["answer_id"],)).fetchone():
@@ -226,6 +248,39 @@ class SessionGrading:
                 connection.execute("""UPDATE session_grading_jobs SET processed_count=(SELECT COUNT(*) FROM interview_answers
                     WHERE session_id=? AND grading_pending=0),updated_at=CURRENT_TIMESTAMP WHERE session_id=? AND worker_id=?""",
                     (session_id, session_id, self.owner))
+        # Finish the first model's work before switching to the stronger model.
+        with database(self.settings.database_path) as connection:
+            reviews = connection.execute("""SELECT answer_id,review_ai_at FROM interview_answers
+                WHERE session_id=? AND auto_review_pending=1 AND grading_pending=1 AND reviewed_at IS NULL
+                ORDER BY sequence_number""", (session_id,)).fetchall()
+        for review in reviews:
+            if yield_before_review:
+                await yield_before_review()
+            answer_id = review["answer_id"]
+            review_error = None
+            try:
+                if self.exam_review is None:
+                    raise TeacherReviewError("Chưa cấu hình bộ chấm lại")
+                result = await self.exam_review(answer_id)
+                if isinstance(result, dict) and has_technical_grading_failure(
+                        (result.get("review_ai_evaluation") or {}).get("point_assessments")):
+                    raise TeacherReviewError("Model mạnh gặp lỗi kỹ thuật")
+            except ReviewNeedsTeacher as exc:
+                review_error = str(exc)
+            except (TeacherReviewError, SpeechToTextError, OSError, RuntimeError, ValueError, MemoryError):
+                log.warning("Strong review unavailable for answer %s", answer_id, exc_info=True)
+                with database(self.settings.database_path) as connection:
+                    job = connection.execute("SELECT attempts FROM session_grading_jobs WHERE session_id=? AND worker_id=?",
+                                             (session_id, self.owner)).fetchone()
+                if not job or job["attempts"] < 3:
+                    continue
+                review_error = "Đã hết lượt chấm lại tự động do lỗi kỹ thuật. Giảng viên có thể chạy lại hoặc tự chấm."
+            with database(self.settings.database_path) as connection:
+                connection.execute("""UPDATE interview_answers SET grading_pending=base_retry_pending,
+                    auto_review_pending=0,auto_review_error=CASE WHEN review_ai_at IS ? THEN ? END
+                    WHERE answer_id=? AND auto_review_pending=1 AND reviewed_at IS NULL AND EXISTS (
+                        SELECT 1 FROM session_grading_jobs WHERE session_id=? AND worker_id=? AND state='processing'
+                    )""", (review["review_ai_at"], review_error, answer_id, session_id, self.owner))
         with database(self.settings.database_path) as connection:
             if connection.execute("SELECT 1 FROM interview_answers WHERE session_id=? AND grading_pending=1",
                                   (session_id,)).fetchone():
@@ -245,16 +300,29 @@ class SessionGrading:
         heartbeat = asyncio.create_task(self.heartbeat(session_id))
         state, error, retry_after = "completed", None, None
         try:
-            async with self.readiness.inference_lock:
+            async with AsyncExitStack() as lane:
+                await lane.enter_async_context(self.readiness.inference_lock)
                 if not self.begin_attempt(session_id):
                     return True
+
+                owns_lane = True
+                async def yield_before_review():
+                    # Keep warm weights between reviews. A waiting speech job can
+                    # acquire the lane here and apply its own memory policy.
+                    nonlocal owns_lane
+                    await lane.aclose()
+                    owns_lane = False
+                    await lane.enter_async_context(self.readiness.inference_lock)
+                    owns_lane = True
+
                 try:
-                    await self.grade(session_id)
+                    await self.grade(session_id, yield_before_review=yield_before_review)
                 finally:
-                    try:
-                        await self.readiness.end_grading()
-                    except Exception:
-                        log.exception("Could not release grading models: %s", session_id)
+                    if owns_lane:
+                        try:
+                            await self.readiness.end_grading()
+                        except Exception:
+                            log.exception("Could not release grading models: %s", session_id)
         except asyncio.CancelledError:
             state, error = "queued", "Lượt chấm bị gián đoạn; sẽ tiếp tục khi khởi động lại"
             raise

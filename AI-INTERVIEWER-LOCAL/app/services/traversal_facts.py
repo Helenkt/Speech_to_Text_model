@@ -53,8 +53,10 @@ def check_traversal_point(question: dict, answer: str, point: str) -> FactCheck:
         return FactCheck('unknown', 0)
     values = [(original, facts[kind]) for original, facts in parsed if kind in facts]
     if len({value for _, value in values}) > 1:
-        return FactCheck('conflicted', 0, 'Có các phát biểu ngược nhau về cùng một yêu cầu.',
-                         values[0][0], verification_rule='traversal-source-v1')
+        return FactCheck('conflicted', .99, 'Có các phát biểu ngược nhau về cùng một yêu cầu.',
+                         values[0][0], verification_rule='traversal-source-v1',
+                         evidence_quotes=tuple(dict.fromkeys(quote for quote, _ in values)),
+                         conflict_confirmed=True)
     if values:
         quote, supported = values[0]
         return FactCheck('supported' if supported else 'contradicted', .99,

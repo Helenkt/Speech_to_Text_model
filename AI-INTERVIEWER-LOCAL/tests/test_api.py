@@ -62,6 +62,9 @@ def submit_voice_answer(client, settings, session_id: str, answer: str):
         confidence=0.99,
         ambient_noise_dbfs=-50.0,
         metadata={"test": True},
+        audio_content=b"test-recording",
+        audio_filename="answer.webm",
+        audio_storage_dir=settings.audio_storage_dir,
     )
     return client.post(
         f"/api/interviews/{session_id}/answer",
@@ -361,7 +364,8 @@ def test_voice_interview_uses_server_transcript_instead_of_submitted_text(
     def fake_transcription(
         _, content, *, filename, language, hotwords, ambient_noise_dbfs=None
     ):
-        assert content == b"voice-data"
+        assert content in {b"voice-data", b"clear-retake"}
+        clear = content == b"clear-retake"
         assert hotwords
         assert ambient_noise_dbfs is None
         return {
@@ -370,10 +374,12 @@ def test_voice_interview_uses_server_transcript_instead_of_submitted_text(
             "language_probability": 0.99,
             "model": "large-v3",
             "runtime": "cuda/float16",
-            "metrics": {"confidence": 0.42, "quality_score": 0.48},
+            "metrics": {"confidence": .98 if clear else .42, "quality_score": .95 if clear else .48,
+                        "word_count": 9, "speech_duration_seconds": 3,
+                        "uncertain_word_ratio": 0 if clear else .5, "average_no_speech_probability": .01},
             "needs_retry": False,
             "quality_reasons": [],
-            "quality_warnings": ["Độ tin cậy nhận dạng thấp."],
+            "quality_warnings": [] if clear else ["Độ tin cậy nhận dạng thấp."],
         }
 
     async def no_correction(_, raw_text, **_kwargs):
@@ -406,6 +412,12 @@ def test_voice_interview_uses_server_transcript_instead_of_submitted_text(
     )
     assert transcript.status_code == 200
 
+    assert client.post(f"/api/interviews/{started['session_id']}/answer", json={
+        "answer": transcript.json()["text"], "transcription_id": transcript.json()["transcription_id"],
+    }).status_code == 409
+    transcript = client.post("/api/speech/transcribe", data={"language": "vi", "session_id": started["session_id"]},
+                             files={"file": ("answer.webm", b"clear-retake", "audio/webm")})
+    assert transcript.status_code == 200
     answered = client.post(
         f"/api/interviews/{started['session_id']}/answer",
         json={
@@ -419,8 +431,9 @@ def test_voice_interview_uses_server_transcript_instead_of_submitted_text(
     assert login(client, "teacher", "Teacher@123").status_code == 200
     report = client.get(f"/api/teacher/results/{started['session_id']}").json()
     assert report["answers"][0]["answer"] == "HTTP status code mô tả kết quả request."
-    assert report["answers"][0]["evaluation"]["review_required"] is True
-    assert "cảnh báo chất lượng" in report["answers"][0]["evaluation"]["feedback"]
+    assert len(report["answers"]) == 1
+    assert report["answers"][0]["voice"]["transcription_id"] == transcript.json()["transcription_id"]
+    assert report["answers"][0]["voice"]["audio_available"]
 
 
 def test_teacher_can_delete_real_result_and_candidate_cannot(
@@ -540,6 +553,20 @@ def test_replace_only_affects_languages_present_in_file(client, login_teacher):
     summary = client.get("/api/questions/summary").json()
     totals = {item["language"]: item["total"] for item in summary["languages"]}
     assert totals == {"en": 1, "vi": 1}
+
+
+def test_login_configuration_works_without_contacting_ollama(client, monkeypatch):
+    async def unexpected_probe(*_args):
+        raise AssertionError("Opening the workspace must not wait for Ollama")
+
+    monkeypatch.setattr("app.main.ollama_status", unexpected_probe)
+    url = "/api/runtime/client-settings"
+    assert client.get(url).status_code == 401
+    client.post("/api/auth/login", json={"username": "candidate01", "password": "Candidate@123"})
+    result = client.get(url)
+    assert result.status_code == 200
+    assert result.json()["question_generation"]["model"]
+    assert {"installed", "ready", "model"} <= result.json()["speech_to_text"].keys()
 
 
 def test_home_and_health_are_available_without_login(client):

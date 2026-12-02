@@ -54,6 +54,15 @@ def test_rubric_is_valid_and_weights_total_100(project_root):
     json.dumps(rubric, ensure_ascii=False)
 
 
+def test_removing_a_bilingual_expansion_does_not_make_a_new_question():
+    candidate = {**_candidate("Easy"), "question": "Trí tuệ nhân tạo là gì?"}
+    result = validate_generated_question(candidate, existing_questions=[
+        "Trí tuệ nhân tạo (Artificial Intelligence - AI) là gì?",
+    ])
+    assert result["status"] == "rejected"
+    assert any(error.startswith("G6_UNIQUENESS") for error in result["hard_gate_failures"])
+
+
 def test_each_difficulty_profile_can_pass_structural_validation():
     for difficulty in ("Easy", "Medium", "Hard"):
         result = validate_generated_question(_candidate(difficulty))

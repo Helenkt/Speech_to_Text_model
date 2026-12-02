@@ -10,7 +10,7 @@ from app.services.evaluator import _compose_result, evaluate_answer
 from app.services.exam_service import create_exam_round
 from app.services.fact_guard import asserted_text, check_rubric_point, split_clauses
 from app.services.grading_quality import digest, evaluate_predictions, export_corpus, labeling_task, rubric_hash, save_point_labels
-from app.services.teacher_review import review_cache_key
+from app.services.teacher_review import review_cache_key, review_input_digest
 from app.services.interview_engine import _row_to_question, _select_question, public_question
 from app.services.question_importer import import_question_bank
 from app.services.rubric_contract import attach_published_contract, publish_contract, rubric_draft, validate_contract
@@ -127,17 +127,19 @@ def test_rubric_rejects_untraceable_or_invalid_criteria(client, test_settings, m
         validate_contract(question, draft)
 
 
-def test_weighted_atomic_grading_has_no_invented_half_credit(client, test_settings):
+def test_weighted_atomic_grading_has_no_invented_half_credit(client, login_teacher, test_settings):
     question = seed_question(test_settings.database_path)
     draft = rubric_draft(question)
     draft["criteria"][0]["weight"] = 3
-    question.update(rubric_snapshot={"contract": draft}, key_point_weights={question["key_points"][0]: 3},
-                    rubric_version="atomic-test")
+    with database(test_settings.database_path) as connection:
+        publish_contract(connection, question, draft, login_teacher["user_id"], "Checked the two weighted criteria.")
+        question = attach_published_contract(connection, question)
     result = _compose_result(question, [
         {"point": question["key_points"][0], "status": "met"},
         {"point": question["key_points"][1], "status": "partial"}], evaluator="test")
     assert result["score"] == 75 and result["score_provisional"] is True
     assert result["point_assessments"][1]["criterion_id"] == "c2"
+    assert result["scoring_decision"]["criteria"][1]["earned_points"] is None
 
 
 def test_teacher_point_labels_are_append_only_and_do_not_set_final_grade(client, login_teacher, test_settings):
@@ -360,7 +362,8 @@ def test_triage_uses_a_complete_current_strong_review(client, login_teacher, tes
             (transcription_id, session_id, question_uid, user_id, raw_text, corrected_text, model, runtime, confidence,
              metadata_json, review_metadata_json, review_processed_at, created_at)
             VALUES ('triage-stt', 'quality-test', ?, ?, 'test', 'test', 'medium', 'cpu', .9, '{}', ?, 'now', 'now')""",
-            (question["uid"], user_id, json.dumps({"review_cache_key": review_cache_key(test_settings)})))
+            (question["uid"], user_id, json.dumps({"review_cache_key": review_cache_key(test_settings),
+                "review_input_digest": review_input_digest(question, "A stack is LIFO.", "triage-stt")})))
         connection.execute("""UPDATE interview_answers SET review_required = 1, assessment_json = ?,
             review_ai_evaluation_json = ?, review_ai_score = 100, review_ai_at = 'now',
             transcription_id = 'triage-stt' WHERE answer_id = ?""", (json.dumps(original), json.dumps(strong), answer_id))

@@ -52,6 +52,23 @@ def test_never_quotes_text_not_in_the_transcript_used_for_grading():
     assert result["items"][0]["evidence_quotes"] == ["real quote"]
 
 
+def test_partial_report_shows_confirmed_points_and_remaining_weight():
+    question = {"language": "vi", "key_points": ["A", "B"], "key_point_weights": {"A": 6, "B": 4}}
+    grade = _compose_result(question, [{"point": "A", "status": "met", "evidence_quote": "A"},
+                            {"point": "B", "status": "unresolved", "needs_review": True,
+                             "review_reason": "model_timeout"}], evaluator="test")
+    grade["score_breakdown"] = question_breakdown(question, grade, completed=True)
+    grade["review_reasons"] = [{"category": "system"}]
+    report = question_feedback(question, "A.", grade)
+    assert grade["score_breakdown"]["score"] is None
+    assert "6/10" in report["summary"] and "4 điểm" in report["summary"]
+    assert report["notices"][0]["action"] == "retry_grading"
+    grade["point_assessments"][1].update(review_reason="evidence_disagreement", evidence_quote="trích đoạn B")
+    report = question_feedback(question, "A. Đây là trích đoạn B.", grade)
+    assert report["items"][1]["excerpt_to_verify"] == "trích đoạn B"
+    assert not report["items"][1]["evidence_quotes"]
+
+
 @pytest.mark.parametrize("cause,category,action", [
     ("audio", "audio", "practice_again"), ("system", "system", "retry_grading"),
 ])

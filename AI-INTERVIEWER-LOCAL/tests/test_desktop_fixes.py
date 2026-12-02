@@ -162,6 +162,25 @@ def prepare_retry(tmp_path):
     return settings, question
 
 
+def test_technical_regrade_keeps_the_confirmed_point_and_its_evidence(tmp_path, monkeypatch):
+    settings, question = prepare_retry(tmp_path)
+    first, second = question["key_points"]
+    with database(settings.database_path) as connection:
+        items = json.loads(connection.execute("SELECT assessment_json FROM interview_answers").fetchone()[0])
+        items[0] = {"point": first, "status": "met", "needs_review": False, "evidence_quote": "HTTP"}
+        connection.execute("UPDATE interview_answers SET assessment_json=?", (json.dumps(items),))
+
+    async def grade(settings, asked, answer):
+        assert asked["key_points"] == [second]
+        return evaluator._compose_result(asked, [{"point": second, "status": "missing"}], evaluator="retry-test")
+
+    monkeypatch.setattr(grading_retry, "evaluate_answer", grade)
+    result = asyncio.run(grading_retry.retry_practice_grade(settings, "session-1", "stt-1", 2))["evaluation"]
+    assert result["retried_points"] == [second]
+    assert result["point_assessments"][0] == items[0]
+    assert result["score"] == 50 and not result["score_provisional"]
+
+
 def test_technical_regrade_updates_same_answer_not_question_progress(tmp_path, monkeypatch):
     settings, question = prepare_retry(tmp_path)
     async def grade(*_):

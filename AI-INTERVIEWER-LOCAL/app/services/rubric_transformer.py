@@ -258,6 +258,8 @@ def evaluate_with_transformer(
     *,
     min_confidence: float = 0.68,
 ) -> dict[str, Any]:
+    from app.services.rubric_scoring import RubricScorer
+    scorer = RubricScorer(question)
     session, tokenizer, id2label = _load(model_dir)
     if set(str(label).lower() for label in id2label.values()) != {"entailment", "neutral", "contradiction"}:
         raise ValueError("Expected an entailment/neutral/contradiction classifier")
@@ -265,8 +267,9 @@ def evaluate_with_transformer(
     if not points:
         raise ValueError("Question has no rubric points")
 
-    premise = answer
-    encodings = tokenizer.encode_batch([(premise, point) for point in points])
+    from app.services.dsa_rubric import access_order_meanings
+    meanings = access_order_meanings(question)
+    encodings = tokenizer.encode_batch([(answer, meanings.get(point, point)) for point in points])
     input_names = {item.name for item in session.get_inputs()}
     inputs: dict[str, np.ndarray] = {}
     if "input_ids" in input_names:
@@ -292,7 +295,6 @@ def evaluate_with_transformer(
     can_accept = (production_ready or selective_ready) and language_validated
 
     assessments: list[dict[str, Any]] = []
-    statuses: list[str] = []
     confidences: list[float] = []
     for point, row, encoding in zip(points, probabilities, encodings, strict=True):
         distribution = {
@@ -305,7 +307,6 @@ def evaluate_with_transformer(
         confidence = max(entailment, neutral, contradiction)
         label = max(distribution, key=distribution.get)
         status = {"entailment": "met", "contradiction": "contradicted", "neutral": "unresolved"}.get(label, "unresolved")
-        statuses.append(status)
         confidences.append(confidence)
         assessments.append(
             {
@@ -330,12 +331,10 @@ def evaluate_with_transformer(
             }
         )
 
-    score = round(
-        100
-        * sum(1.0 if item == "met" else 0.5 if item == "partial" else 0.0 for item in statuses)
-        / len(statuses),
-        1,
-    )
+    assessments = scorer.ordered_assessments(assessments)
+    decision = scorer.score(assessments)
+    statuses = [item["status"] for item in decision["criteria"]]
+    score = round(decision["confirmed_points"] * 10, 1)
     confidence = sum(confidences) / len(confidences)
     needs_review = any(item["needs_review"] for item in assessments)
     language = question.get("language", "vi")
@@ -349,6 +348,7 @@ def evaluate_with_transformer(
             feedback += " At least one claim needs secondary or teacher review."
     return {
         "score": score,
+        "scoring_decision": decision,
         "verdict": _verdict(score, language),
         "matched_points": [point for point, status in zip(points, statuses) if status == "met"],
         "partial_points": [point for point, status in zip(points, statuses) if status == "partial"],

@@ -8,7 +8,7 @@ VERSION = 'criterion-voice-evidence-v1'
 CRITICAL = re.compile(r'\d|\b(?:không|chưa|chẳng|hơn|kém|trước|sau|not|never|before|after|than)\b', re.I)
 
 
-def voice_risk(voice: dict) -> tuple[str, list[tuple[int, int]]]:
+def voice_risk(voice: dict, assessments: list[dict] | None = None) -> tuple[str, list[tuple[int, int]]]:
     if not isinstance(voice, dict):
         return 'all', []
     try:
@@ -28,22 +28,50 @@ def voice_risk(voice: dict) -> tuple[str, list[tuple[int, int]]]:
         if quality is None or not isinstance(text, str) or not text.strip() or not isinstance(spans, list):
             return 'all', []
         ranges = []
+        critical = False
         for span in spans:
             if not isinstance(span, str) or not span.strip():
                 return 'all', []
             if CRITICAL.search(span) or re.search(r'\b[A-Z][A-Z0-9]{1,}\b', span):
-                return 'all', []
+                critical = True
             found = list(re.finditer(re.escape(span.strip()), text, re.I))
             if not found:
                 return 'all', []
             ranges.extend((match.start(), match.end()) for match in found)
+        if critical:
+            from app.services.dsa_rubric import ACCESS_VERSION, COMPONENT_VERSION, STRUCTURED_VERSIONS, parsed_clauses
+            from app.services.queue_stack_facts import access_order_spans
+            if not assessments or any(not isinstance(item, dict) for item in assessments):
+                return 'all', []
+            versions = {str(item.get('verification_rule', '')).partition(':')[0]
+                        for item in assessments}
+            if len(versions) != 1 or not versions <= STRUCTURED_VERSIONS:
+                return 'all', []
+            # An uncertain negation or condition taints its whole assertion.
+            clauses = []
+            cursor = 0
+            quotes = access_order_spans(text) if ACCESS_VERSION in versions else [
+                clause for clause, _ in parsed_clauses(text, components=COMPONENT_VERSION in versions)
+            ]
+            for clause in quotes:
+                start = text.index(clause, cursor)
+                cursor = start + len(clause)
+                clauses.append((start, cursor))
+            expanded = []
+            for start, end in ranges:
+                containing = next(((left, right) for left, right in clauses
+                                   if left <= start < end <= right), None)
+                if containing is None:
+                    return 'all', []
+                expanded.append(containing)
+            ranges = expanded
         return 'criteria', ranges
     except (ValueError, TypeError, AttributeError):
         return 'all', []
 
 
 def project_voice_assessments(voice: dict, assessments: list[dict]) -> list[dict]:
-    scope, ranges = voice_risk(voice)
+    scope, ranges = voice_risk(voice, assessments)
     items = [dict(item) if isinstance(item, dict) else
              {'point': '', 'status': 'unresolved', 'needs_review': True, 'review_reason': 'invalid_assessment'}
              for item in assessments]
@@ -77,7 +105,7 @@ def project_voice_assessments(voice: dict, assessments: list[dict]) -> list[dict
 
 
 def voice_requires_review(voice: dict, assessments: list[dict] | None = None) -> bool:
-    scope, _ = voice_risk(voice)
+    scope, _ = voice_risk(voice, assessments)
     if scope != 'criteria' or assessments is None:
         return scope != 'none'
     return any(item.get('voice_evidence_status') == 'unverified'

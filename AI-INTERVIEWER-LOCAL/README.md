@@ -120,8 +120,8 @@ Trình duyệt yêu cầu khử nhiễu, khử vọng và tự động cân bằ
 phỏng vấn; lựa chọn được ghi nhớ trên máy. Hệ thống chỉ chặn trước khi ghi khi âm thanh
 quá lớn hoặc bị vỡ tiếng. Sau nhận dạng, hệ thống tính điểm chất lượng từ độ tin cậy
 của Whisper, tỷ lệ từ không chắc chắn, tỷ lệ im lặng và tiếng nền. Bản ghi có nội dung
-nhưng độ tin cậy thấp vẫn được chuyển qua Qwen để xem xét vùng nghi ngờ; báo cáo sẽ
-đánh dấu câu đó để Giáo viên đối chiếu. Chỉ bản ghi không có lời nói, quá ngắn hoặc có
+nhưng độ tin cậy thấp được đánh dấu để người dùng xem lại hoặc ghi âm lại. Trong
+bài thi chính thức, giảng viên có thể đối chiếu voice. Chỉ bản ghi không có lời nói, quá ngắn hoặc có
 dấu hiệu lặp bất thường mới buộc phải ghi lại. Bộ kiểm tra từ chối bản sửa ngoài vùng
 nghi ngờ hoặc làm đổi phủ định, số liệu, mức chắc chắn hay quá nhiều từ. Chế độ Voice
 dùng mã bản ghi phía server nên ứng viên không thể sửa văn bản rồi gửi thay cho âm thanh.
@@ -130,10 +130,9 @@ Nếu trình duyệt chặn microphone, bấm biểu tượng ổ khóa cạnh �
 
 ### LLM sửa transcript
 
-Dự án dùng `qwen2.5:3b` qua Ollama để sửa lỗi ASR sau
-Faster-Whisper. Model chỉ nhận câu hỏi hiện tại và danh sách thuật ngữ đã duyệt;
-không nhận đáp án tham chiếu. Server chỉ áp dụng từng cặp thay thế gần âm đã vượt qua
-bộ kiểm tra an toàn, đồng thời giữ cả transcript gốc, bản sửa và danh sách thay đổi.
+Phiên chấm cuối buổi dùng quy tắc sửa thuật ngữ tại chỗ trước khi xác nhận bản ghi.
+`qwen2.5:3b` qua Ollama có thể sửa ASR ở phiên chấm từng câu và lượt phân tích lại
+của giảng viên. Server giữ transcript gốc, bản sửa và các thay đổi đã áp dụng.
 
 Sau khi cài Ollama trên máy mới, tải model đúng phiên bản trước khi chạy ứng dụng:
 
@@ -175,7 +174,7 @@ tự có cùng quality gate như máy phát triển. Xem kết quả thực nghi
 Lệnh pull chỉ cần chạy một lần khi máy đang có Internet. Sau khi tải xong, Ollama và
 `qwen2.5:3b` có thể chạy hoàn toàn local.
 
-`qwen2.5:3b` tiếp tục làm nhiệm vụ sửa transcript và chấm rubric. `qwen3:8b`
+`qwen2.5:3b` được dùng cho chấm rubric và các lượt sửa ASR cần LLM. `qwen3:8b`
 được dùng riêng để sinh câu hỏi có cấu trúc vì tác vụ này cần khả năng tuân thủ schema
 và lập luận tốt hơn. Có thể đổi model bằng biến `QUESTION_GENERATION_MODEL`.
 
@@ -183,7 +182,7 @@ Luồng xử lý:
 
 ```text
 Bắt đầu -> chuẩn bị và lưu toàn bộ câu hỏi/rubric/độ khó của phiên
-Trong phiên: ghi âm từng câu -> STT -> sửa transcript có kiểm soát (LLM khi cần)
+Trong phiên: ghi âm từng câu -> STT -> sửa thuật ngữ bằng quy tắc
              -> lưu voice/transcript tạm -> sinh viên xem lại, không sửa chữ
              -> ghi âm lại hoặc xác nhận -> khóa bản đang xem -> câu tiếp theo
 Kết thúc -> hàng đợi chấm -> giải phóng STT -> chấm đúng bản đã xác nhận
@@ -219,7 +218,7 @@ Từ backend 1.18.0, mở web, đăng nhập hoặc đọc trạng thái không 
 API Bắt đầu luyện tập/Interview mới khởi động chuẩn bị STT/VAD ở nền; mở lại phiên
 đang làm cũng chuẩn bị lại nếu model chưa sẵn sàng. Bộ câu hỏi trả về ngay để
 sinh viên đọc/kiểm tra mic trong lúc model chuẩn bị. Worker đã nạp được tái sử dụng,
-không tạo lượt nạp trùng. LLM sửa transcript và chấm chỉ nạp khi thực sự cần.
+không tạo lượt nạp trùng. Phiên chấm cuối buổi chỉ nạp LLM khi chấm cần đến nó.
 `RUNTIME_WARMUP=false` tắt bước chuẩn bị theo phiên, không tắt nhận dạng theo nhu cầu.
 Tác vụ chấm đã nộp từ trước vẫn được hàng đợi khôi phục khi backend khởi động;
 đây là tiếp tục yêu cầu đã lưu, không phải nạp trước model cho một phiên chưa bắt đầu.
@@ -277,6 +276,12 @@ Các file JSON được tải lên thư mục gốc repository không tự đư�
 Muốn sử dụng, giảng viên cần nhập file qua trang quản lí câu hỏi; backend sẽ kiểm
 schema trước khi ghi. Không chép đè file khởi tạo rồi cho rằng database cũ đã cập nhật.
 
+Mỗi câu có thể khai báo `key_point_weights` với khóa trùng nội dung từng mục
+trong `key_points`, ví dụ `{"Queue hoạt động theo FIFO": 7, "Stack hoạt động theo LIFO": 3}`.
+Trọng số chia tổng điểm theo tỉ lệ. Ý có mâu thuẫn đã xác minh nhận 0 điểm.
+Khi cập nhật cùng danh sách ý, bỏ trường này để giữ trọng số đã nhập hoặc gửi
+`{}` để xóa trọng số riêng. Rubric được lưu cùng câu hỏi của từng phiên.
+
 ### Rubric sinh câu hỏi bằng LLM
 
 Quy tắc kiểm định câu hỏi do LLM sinh nằm trong
@@ -324,10 +329,23 @@ transcript ban đầu, transcript đã xác minh và độ tin cậy. Thư mục
 Git để không công khai dữ liệu cá nhân của sinh viên.
 
 Quy trình dưới đây chỉ áp dụng cho kiểm tra Interview chính thức, không áp dụng luyện tập.
-Điểm AI ban đầu là điểm tạm thời. Khi Giáo viên mở một câu trong phần chấm lại,
-backend dùng Faster-Whisper `large-v3` chạy Beam 5 trên voice gốc, sửa an toàn các vùng
-không chắc chắn rồi chấm lại theo cùng rubric. Giao diện giữ song song text cũ và text
-do model mạnh chuyển lại. Kết quả được lưu để không chạy lại model khi mở lần sau.
+Điểm tạm tính cộng các ý đã có căn cứ. Khoảng điểm giữ lại phần trọng số chưa chắc.
+Khi phần này vượt 50% rubric, câu được gắn cờ để xem lại.
+Sau khi đã lưu lượt chấm đầu của bài thi, hệ thống mặc định chạy bộ chấm mạnh.
+Đặt `REVIEW_GRADING_MODEL` (mặc định `qwen3:8b`) thành tên/tag của một model Ollama đã cài
+để chấm lại toàn rubric. `REVIEW_AUTO_ENABLED=false` tắt chế độ đối chiếu mặc định.
+Giảng viên vẫn có thể yêu cầu chấm lại. Bước chấm mạnh có giới hạn riêng
+`REVIEW_GRADING_TIMEOUT_SECONDS` (mặc định 90 giây).
+`REVIEW_GRADING_CPU_ONLY=true` dùng CPU cho bộ chấm mạnh. Đặt `false` để Ollama
+tự chọn thiết bị trên máy giảng viên.
+Bản chép lời đã rõ được dùng chung cho hai lượt để so điểm trên cùng câu trả lời. Khi voice còn nghi ngờ, Faster-Whisper
+`large-v3` nhận dạng lại rồi bộ chấm dùng cùng rubric đã lưu. Cả hai bản và các
+lượt chấm lại được lưu trong lịch sử. Báo cáo hiển thị điểm lượt đầu, điểm lượt mạnh,
+độ chênh theo rubric và các tiêu chí đổi kết quả.
+
+Giao diện gợi ý tự chấm khi hai kết quả chênh ít nhất 2/10 hoặc khi hai điểm đã
+xác minh nằm khác phía ngưỡng trung bình. Với điểm tạm, hệ thống dùng khoảng
+điểm để tính chênh lệch.
 
 Điểm từ model mạnh luôn là điểm đề xuất. Khi kết quả đã xác minh và đạt ngưỡng
 `TEACHER_REVIEW_SCORE_THRESHOLD`, Giáo viên có thể dùng điểm này hoặc tự nhập điểm
@@ -342,7 +360,7 @@ lời không bị xử lý trùng khi có nhiều yêu cầu đồng thời. `RE
 cho phép tự giữ model trên máy đủ RAM/VRAM và tự giải phóng trên máy yếu.
 
 - `GET /api/teacher/reviews`: hàng chờ cần chấm lại.
-- `POST /api/teacher/answers/{id}/ai-review`: chạy hoặc lấy lại kết quả `large-v3` đã lưu.
+- `POST /api/teacher/answers/{id}/ai-review?source=auto`: chọn nguồn chấm lại từ chất lượng bản chép lời.
 - `GET /api/teacher/transcriptions/{id}/audio`: nghe hoặc tải voice gốc.
 - `PATCH /api/teacher/answers/{id}/review`: nhập điểm và nhận xét của Giáo viên.
 - `GET /api/teacher/answers/{id}/reviews`: xem lịch sử chấm lại.

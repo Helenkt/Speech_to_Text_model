@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.services import evaluator, runtime_readiness, speech_to_text as speech
+from app.services.fact_guard import FactCheck
 from app.services.grading_semantics import requires_semantic_audit
 from app.services.llm_response import ModelResponseError, decode_model_json, validate_point_decisions
 from app.services.resource_policy import canonical_ollama_name
@@ -148,7 +149,7 @@ def test_audit_shares_the_existing_time_budget(test_settings, monkeypatch):
     ticks = iter([0., 0., 21.])
     monkeypatch.setattr(evaluator, "perf_counter", lambda: next(ticks))
     result = asyncio.run(evaluator.evaluate_with_ollama(test_settings, QUESTION,
-        "Correction: a stack uses LIFO. A queue uses FIFO."))
+        "Correction: I think the later item wins here. The queue behaves differently."))
     assert len(captured) == 1
     assert result["score_provisional"]
     assert all(p["semantic_audit_status"] == "unavailable" for p in result["point_assessments"])
@@ -156,7 +157,7 @@ def test_audit_shares_the_existing_time_budget(test_settings, monkeypatch):
 
 def test_model_failure_never_generates_keyword_credit(test_settings, monkeypatch):
     test_settings.evaluator_mode = "ollama"
-    monkeypatch.setattr(evaluator, "check_rubric_point", lambda *_: SimpleNamespace(status="unknown"))
+    monkeypatch.setattr(evaluator, "check_rubric_point", lambda *_: FactCheck("unknown", 0))
     async def unavailable(*_, **__):
         raise httpx.ConnectError("offline")
     monkeypatch.setattr(evaluator, "evaluate_with_ollama", unavailable)

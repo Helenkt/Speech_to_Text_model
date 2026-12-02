@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import app.main as main_module
+from app.services.question_generator import QuestionGenerationError
 from app.services.transcription_store import save_transcription
 
 
@@ -103,9 +104,34 @@ def test_teacher_can_generate_review_and_approve_question(
     assert client.get("/api/questions/summary").json()["total"] == 2
 
 
+def test_generation_retains_other_difficulties_when_one_times_out(client, login_teacher, monkeypatch):
+    source = json.dumps([_source_question()], ensure_ascii=False).encode("utf-8")
+    assert client.post("/api/questions/import", files={"file": ("source.json", source, "application/json")}).status_code == 200
+    outcomes = iter(("Easy", "Medium", "Hard"))
+
+    async def fake_generate(*_args, **_kwargs):
+        difficulty = next(outcomes)
+        if difficulty == "Medium":
+            raise QuestionGenerationError("Model sinh đề hết thời gian")
+        candidate = _generated_candidate()
+        if difficulty == "Hard":
+            candidate["question"] = "Hãy phân tích một tình huống mới về mô hình dự đoán?"
+        return candidate
+
+    monkeypatch.setattr("app.services.question_generator._generate_with_ollama", fake_generate)
+    response = client.post("/api/teacher/questions/generate", json={
+        "language": "vi", "subject": "AI101", "easy_count": 1, "medium_count": 1, "hard_count": 1,
+    })
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert [item["question"]["difficulty"] for item in result["questions"]] == ["Easy", "Hard"]
+    assert result["failures"] == [{"difficulty": "Medium", "remaining": 1, "error": "Model sinh đề hết thời gian"}]
+
+
 def test_voice_evidence_and_teacher_score_become_final(
     client, login_teacher, test_settings, monkeypatch
 ):
+    test_settings.review_auto_enabled = False
     source = json.dumps([_source_question()], ensure_ascii=False).encode("utf-8")
     assert client.post(
         "/api/questions/import",
@@ -197,7 +223,8 @@ def test_voice_evidence_and_teacher_score_become_final(
             "rejected_corrections": [],
         }
 
-    async def low_review_score(_settings, question, _answer):
+    async def low_review_score(_settings, question, _answer, *, independent_review):
+        assert independent_review
         return {
             "score": 0,
             "feedback": "Câu trả lời chưa thể hiện kiến thức.",

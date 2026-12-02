@@ -8,7 +8,8 @@ import time
 import uuid
 from weakref import WeakValueDictionary
 from contextlib import asynccontextmanager
-from typing import Any
+from dataclasses import replace
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -68,6 +69,7 @@ from app.services.exam_service import (
 )
 from app.services.interview_engine import (
     InterviewError,
+    apply_voice_assurance,
     delete_practice_history,
     delete_real_interview_result,
     finish_interview,
@@ -102,6 +104,8 @@ from app.services.speech_to_text import (
     transcript_assurance,
 )
 from app.services.transcription_store import (
+    MAX_RECORDING_ATTEMPTS,
+    RETAKE_LIMIT_MESSAGE,
     TranscriptionError,
     expire_stale_sessions,
     microphone_check_session,
@@ -114,6 +118,8 @@ from app.services.transcription_store import (
 )
 from app.services.teacher_review import (
     TeacherReviewError,
+    ReviewNeedsTeacher,
+    ai_review_history,
     list_review_queue,
     review_reanalysis_context,
     review_answer,
@@ -132,7 +138,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     review_locks: dict[int, asyncio.Lock] = {}
     answer_locks = WeakValueDictionary()
     readiness = RuntimeReadiness(app_settings)
-    session_grading = SessionGrading(app_settings, readiness)
+    session_grading = SessionGrading(app_settings, readiness,
+        exam_review=lambda answer_id: perform_exam_review(answer_id, automatic=True, source="auto"))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -252,6 +259,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def runtime_readiness(_: dict[str, Any] = Depends(current_user)):
         return readiness.snapshot()
 
+    @app.get("/api/runtime/client-settings")
+    def client_settings(_: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+        return {
+            "speech_to_text": stt_status(app_settings),
+            "question_generation": {"model": app_settings.question_generation_model},
+        }
+
     @app.post("/api/auth/login")
     async def login(payload: LoginRequest) -> JSONResponse:
         try:
@@ -343,6 +357,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload: QuestionGenerateRequest,
         user: dict[str, Any] = Depends(teacher_user),
     ) -> dict[str, Any]:
+        failures: list[dict[str, Any]] = []
         try:
             async with readiness.inference_lock:
                 await readiness.before_generation()
@@ -353,6 +368,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         language=payload.language,
                         subject=payload.subject,
                         topic=payload.topic,
+                        failures=failures,
                         counts={
                             "Easy": payload.easy_count,
                             "Medium": payload.medium_count,
@@ -361,8 +377,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                 finally:
                     await readiness.after_generation()
+            if not generated and failures:
+                raise QuestionGenerationError(failures[0]["error"])
             return {
                 "questions": generated,
+                "failures": failures,
                 "model": app_settings.question_generation_model,
                 "teacher_approval_required": True,
             }
@@ -762,71 +781,85 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 action=payload.action,
                 score=payload.score,
                 feedback=payload.feedback,
+                expected_review_ai_at=payload.expected_review_ai_at,
             )
         except TeacherReviewError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    async def perform_exam_review(answer_id: int, *, automatic: bool = False,
+                                  source: str = "audio", retry: bool = False) -> dict[str, Any]:
+        context = review_reanalysis_context(app_settings, answer_id=answer_id, automatic=automatic,
+                                            source=source, retry=retry)
+        if context["cached"]:
+            return context["cached_result"]
+        if context["review_source"] == "transcript":
+            transcription = {"text": context["answer_text"], "model": "saved_transcript", "runtime": "local"}
+        else:
+            content = await run_in_threadpool(context["audio_path_resolved"].read_bytes)
+            operation = functools.partial(
+                transcribe_review_audio, app_settings, content,
+                filename=context["audio_path_resolved"].name, language=context["language"],
+                hotwords=context["hotwords"], ambient_noise_dbfs=context["ambient_noise_dbfs"],
+            )
+            await readiness.before_speech()
+            transcription = await readiness.run_inference(operation)
+            if transcription.get("model") != app_settings.review_whisper_model:
+                raise ReviewNeedsTeacher("Lượt nhận dạng dùng model dự phòng. Giảng viên có thể nghe bản ghi và tự chấm.")
+            if not str(transcription.get("text") or "").strip():
+                raise ReviewNeedsTeacher("Model nhận dạng lại không thu được lời nói. Giảng viên có thể nghe bản ghi và tự chấm.")
+            correction = await correct_transcript(
+                app_settings, transcription["text"], language=context["language"],
+                approved_terms=context["approved_terms"], question_text=str(context["question"].get("question") or ""),
+                uncertain_spans=transcription.get("uncertain_spans", []), allow_llm=False,
+            )
+            transcription.update(correction)
+            transcription["text"] = correction["corrected_text"]
+        transcription.update(original_transcript=context["answer_text"], review_source=context["review_source"])
+        transcription.update(transcript_assurance(transcription))
+        managed = app_settings.runtime_warmup or app_settings.inference_worker
+        prepared_grader = False
+
+        async def prepare_grader():
+            nonlocal prepared_grader
+            prepared_grader = True
+            await readiness.before_generation(keep_model=app_settings.review_grading_model)
+
+        try:
+            review_settings = replace(
+                app_settings, ollama_model=app_settings.review_grading_model, evaluator_mode="ollama",
+                ollama_cpu_only=app_settings.review_grading_cpu_only,
+                ollama_evaluator_timeout_seconds=app_settings.review_grading_timeout_seconds,
+            )
+            evaluation = await evaluate_answer(
+                review_settings,
+                context["question"], transcription["text"],
+                independent_review=True,
+                **({"ensure_model": prepare_grader, "inference_runner": readiness.run_inference} if managed else {}),
+            )
+        finally:
+            if prepared_grader and not automatic:
+                await readiness.end_grading()
+        apply_voice_assurance(app_settings, evaluation, context["question"], transcription, "real")
+        from app.services.assessment_feedback import has_technical_grading_failure
+        if has_technical_grading_failure(evaluation.get("point_assessments")):
+            raise TeacherReviewError("Bộ chấm mạnh gặp lỗi kỹ thuật; điểm lượt đầu vẫn được giữ.")
+        return save_review_reanalysis(
+            app_settings, answer_id=answer_id, transcription_id=context["transcription_id"],
+            transcription=transcription, evaluation=evaluation, automatic=automatic,
+            expected_input_digest=context["review_input_digest"],
+        )
+
     @app.post("/api/teacher/answers/{answer_id}/ai-review")
     async def run_teacher_ai_review(
         answer_id: int,
+        source: Literal["audio", "auto"] = "audio",
+        retry: bool = False,
         _: dict[str, Any] = Depends(teacher_user),
     ) -> dict[str, Any]:
         lock = review_locks.setdefault(answer_id, asyncio.Lock())
         async with lock, readiness.inference_lock:
             try:
-                # Recheck after acquiring the per-answer lock. Another request may
-                # already have completed the expensive STT pass while we waited.
-                context = review_reanalysis_context(
-                    app_settings, answer_id=answer_id
-                )
-                if context["cached"]:
-                    return context["cached_result"]
-
-                content = await run_in_threadpool(
-                    context["audio_path_resolved"].read_bytes
-                )
-                operation = functools.partial(
-                    transcribe_review_audio,
-                    app_settings,
-                    content,
-                    filename=context["audio_path_resolved"].name,
-                    language=context["language"],
-                    hotwords=context["hotwords"],
-                    ambient_noise_dbfs=context["ambient_noise_dbfs"],
-                )
-                await readiness.before_speech()
-                transcription = await readiness.run_inference(operation)
-                if not str(transcription.get("text") or "").strip():
-                    raise TeacherReviewError(
-                        "Model STT mạnh không nhận dạng được nội dung voice"
-                    )
-                correction = await correct_transcript(
-                    app_settings,
-                    transcription["text"],
-                    language=context["language"],
-                    approved_terms=context["approved_terms"],
-                    question_text=str(context["question"].get("question") or ""),
-                    uncertain_spans=transcription.get("uncertain_spans", []),
-                    ensure_model=readiness.ensure_llm,
-                )
-                transcription.update(correction)
-                transcription["text"] = correction["corrected_text"]
-                transcription["original_transcript"] = context["original_transcript"]
-                transcription.update(transcript_assurance(transcription))
-                evaluation = await evaluate_answer(
-                    app_settings, context["question"], transcription["text"],
-                    **({"ensure_model": readiness.ensure_llm, "inference_runner": readiness.run_inference}
-                       if app_settings.runtime_warmup or app_settings.inference_worker else {})
-                )
-                if transcription["transcript_status"] == "needs_review":
-                    evaluation.update(score_provisional=True, review_required=True)
-                return save_review_reanalysis(
-                    app_settings,
-                    answer_id=answer_id,
-                    transcription_id=context["transcription_id"],
-                    transcription=transcription,
-                    evaluation=evaluation,
-                )
+                return await perform_exam_review(answer_id, source=source, retry=retry)
             except TeacherReviewError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             except SpeechToTextError as exc:
@@ -837,7 +870,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         answer_id: int,
         _: dict[str, Any] = Depends(teacher_user),
     ) -> dict[str, Any]:
-        return {"reviews": review_history(app_settings, answer_id=answer_id)}
+        return {"reviews": review_history(app_settings, answer_id=answer_id),
+                "ai_reviews": ai_review_history(app_settings, answer_id=answer_id)}
 
     @app.get("/api/teacher/transcriptions/{transcription_id}/audio")
     async def teacher_audio(
@@ -887,6 +921,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
                 if job and context["question_uid"] != job["question_uid"]:
                     raise TranscriptionError("Câu hỏi đã thay đổi trong lúc chờ xử lý")
+                if context["next_attempt_number"] > MAX_RECORDING_ATTEMPTS:
+                    raise TranscriptionError(RETAKE_LIMIT_MESSAGE)
                 language = context["language"]
             progress("transcribing")
             operation = functools.partial(
@@ -897,6 +933,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 language=language,
                 ambient_noise_dbfs=ambient_noise_dbfs,
                 **({"hotwords": context["hotwords"]} if context else {}),
+                **({"last_attempt": True} if context and context["next_attempt_number"] == MAX_RECORDING_ATTEMPTS
+                   and context["grading_strategy"] == "end_of_session" else {}),
             )
             stt_started = time.perf_counter()
             await readiness.before_speech()
@@ -912,7 +950,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 result.get("metrics", {}),
                 maximum_ambient_noise_dbfs=app_settings.stt_max_ambient_noise_dbfs,
             )
-            if result.get("needs_retry") or not result["text"]:
+            enforce_quality = bool(context and context["grading_strategy"] == "end_of_session")
+            hard_retry = result.get("needs_retry") or not result["text"].strip()
+            if hard_retry and not enforce_quality:
                 raise HTTPException(
                     status_code=422,
                     detail=" ".join(result.get("quality_reasons") or [
@@ -930,8 +970,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 question_text=context["question_text"] if context else "",
                 uncertain_spans=result.get("uncertain_spans", []),
                 ensure_model=readiness.ensure_llm,
-                allow_llm=True,
-            ) if context else {
+                allow_llm=context["grading_strategy"] != "end_of_session",
+            ) if context and not hard_retry else {
                 "raw_text": result["text"],
                 "corrected_text": result["text"],
                 "correction_applied": False,
@@ -973,6 +1013,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     audio_filename=file.filename or "recording.webm",
                     audio_mime_type=file.content_type,
                     retry_reason=retry_reason,
+                    enforce_quality=enforce_quality,
                 )
                 result["attempt"] = transcription_attempt_status(
                     app_settings.database_path,

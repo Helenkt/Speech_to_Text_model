@@ -11,7 +11,10 @@ from typing import Any, Awaitable, Callable
 
 from app.config import Settings
 from app.database import database
-from app.services.transcription_store import TranscriptionError, transcription_context, transcription_attempt_status
+from app.services.transcription_store import (
+    MAX_RECORDING_ATTEMPTS, RETAKE_LIMIT_MESSAGE, TranscriptionError,
+    transcription_context, transcription_attempt_status,
+)
 from app.services.audio_lifecycle import audio_exists, safe_audio_path, drain_audio_deletions
 from app.services.exam_policy import admit_recording
 
@@ -98,6 +101,14 @@ class SpeechJobs:
                     job_id = existing["job_id"]
                 else:
                     context = transcription_context(self.settings.database_path, session_id=session_id, user_id=user_id)
+                    pending_for_question = connection.execute("""SELECT COUNT(*) FROM speech_jobs j
+                        WHERE j.session_id=? AND j.question_uid=? AND j.state IN ('queued','processing')
+                          AND NOT EXISTS (SELECT 1 FROM speech_transcriptions t WHERE t.transcription_id=j.job_id)""",
+                        (session_id, context["question_uid"])).fetchone()[0]
+                    if context["next_attempt_number"] + pending_for_question > MAX_RECORDING_ATTEMPTS:
+                        if pending_for_question:
+                            raise SpeechJobError("Lượt thu cuối đang xử lý. Hãy chờ kết quả.", 429, True)
+                        raise SpeechJobError(RETAKE_LIMIT_MESSAGE)
                     sequence = connection.execute("SELECT answered_count FROM interview_sessions WHERE session_id = ?",
                                                   (session_id,)).fetchone()[0] + 1
                     pending = connection.execute("SELECT COUNT(*) FROM speech_jobs WHERE user_id = ? AND state IN ('queued', 'processing')",

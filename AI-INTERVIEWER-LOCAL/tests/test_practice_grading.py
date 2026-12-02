@@ -34,7 +34,18 @@ def test_unresolved_is_neither_zero_nor_half_credit_and_does_not_renormalize():
     assert result["score"] is None and result["confirmed_points"] == 7
     assert result["possible_score_interval"] == [7, 10]
     assert result["criteria"][2]["earned_points"] is None
+    assert result["temporary_score"] == 7
+    assert [c["display_points"] for c in result["criteria"]] == [4, 3, 0]
     assert result["unresolved_criterion_count"] == 1
+
+
+def test_practice_session_reports_concrete_weighted_estimate_for_all_processed_answers():
+    first = question_breakdown(QUESTION, evaluation(["met", "met", "unresolved"], score_provisional=True), completed=True)
+    second = question_breakdown(QUESTION, evaluation(["unresolved"] * 3, score_provisional=True), completed=True)
+    rows = [{"question": QUESTION, "evaluation": {"score_breakdown": grade}} for grade in (first, second)]
+    summary = practice_summary(rows, completed=True)["session"]
+    assert summary["temporary_score"] == 3.5 and summary["score"] is None
+    assert summary["possible_score_interval"] == [3.5, 10]
 
 
 @pytest.mark.parametrize("extra,completed", [({}, False), ({"grading_pending": True}, True),
@@ -109,6 +120,8 @@ def test_summary_does_not_present_the_finalized_subset_as_the_whole_session_scor
                detail("DB101", ["met", "met", "unresolved"])]
     result = practice_summary(answers, completed=True)
     assert result["session"]["score"] is None
+    assert result["session"]["processed_question_count"] == 2
+    assert result["session"]["scored_question_count"] == 1
     assert result["session"]["scored_only_average"] == 7
     assert result["session"]["possible_score_interval"] == [7, 8.5]
     assert [row["score"] for row in result["subjects"]] == [7, None]

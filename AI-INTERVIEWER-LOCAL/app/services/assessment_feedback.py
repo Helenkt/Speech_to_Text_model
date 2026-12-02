@@ -3,7 +3,7 @@ from app.services.voice_evidence import voice_risk, voice_requires_review
 
 
 TECHNICAL_GRADING_REASONS = {"model_unavailable", "model_timeout", "model_output_invalid",
-                             "evidence_verifier_unavailable"}
+                             "evidence_verifier_unavailable", "invalid_missing_evidence"}
 
 
 def normalize_assessments(value) -> list[dict]:
@@ -63,7 +63,7 @@ def assessment_feedback(evaluation: dict, voice: dict | None = None, *, intervie
     if codes & TECHNICAL_GRADING_REASONS:
         reasons.append({"code": "model_unavailable", "category": "system", "action": "retry_grading",
             "message": "Bộ chấm chưa hoàn tất xử lý. Hệ thống sẽ thử chấm lại bản trả lời đã lưu; không cần ghi âm lại."})
-    scope, _ = voice_risk(voice)
+    scope, _ = voice_risk(voice, assessments)
     if voice_requires_review(voice, assessments):
         reasons.append({"code": "transcript_review", "category": "audio", "action": "check_audio",
             "message": "Bản chép lời còn đoạn chưa chắc chắn. Có thể ghi âm lại trước khi gửi nếu nội dung không đúng lời bạn nói."})

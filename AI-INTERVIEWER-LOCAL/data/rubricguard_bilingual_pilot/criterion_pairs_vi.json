@@ -1,0 +1,110 @@
+[
+  {
+    "question_id": "Q_DSA_055",
+    "reference_claim": "Quy hoạch động lưu kết quả bài toán con để tái sử dụng khi gặp lại.",
+    "student_answer": "Gặp lại đúng bài toán con đó em đọc đáp số đã lưu để khỏi tính lại.",
+    "relation_label": "supported",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_DSA_055",
+    "reference_claim": "Quy hoạch động lưu kết quả bài toán con để tái sử dụng khi gặp lại.",
+    "student_answer": "Có thể viết lời giải bằng vòng lặp thay cho đệ quy.",
+    "relation_label": "missing",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_DSA_055",
+    "reference_claim": "Quy hoạch động lưu kết quả bài toán con để tái sử dụng khi gặp lại.",
+    "student_answer": "Mỗi lần gặp lại cùng bài toán con em bắt buộc bỏ kết quả cũ và tính lại từ đầu.",
+    "relation_label": "contradicted",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_AI_027",
+    "reference_claim": "Trong cây trò chơi, nút biểu diễn trạng thái còn cạnh biểu diễn nước đi.",
+    "student_answer": "Mỗi nút là một thế cờ. Đi theo cạnh tức là thực hiện một nước để sang thế khác.",
+    "relation_label": "supported",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_AI_027",
+    "reference_claim": "Trong cây trò chơi, nút biểu diễn trạng thái còn cạnh biểu diễn nước đi.",
+    "student_answer": "Một thế cờ có thể có nhiều lựa chọn.",
+    "relation_label": "missing",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_AI_027",
+    "reference_claim": "Trong cây trò chơi, nút biểu diễn trạng thái còn cạnh biểu diễn nước đi.",
+    "student_answer": "Cạnh mới là thế cờ, còn mỗi nút là một nước đi.",
+    "relation_label": "contradicted",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_DB1_029",
+    "reference_claim": "INNER JOIN chỉ trả về cặp dòng thỏa điều kiện ghép ở cả hai bảng.",
+    "student_answer": "Hai bản ghi phải ghép được với nhau theo điều kiện thì mới xuất hiện trong kết quả inner join.",
+    "relation_label": "supported",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_DB1_029",
+    "reference_claim": "INNER JOIN chỉ trả về cặp dòng thỏa điều kiện ghép ở cả hai bảng.",
+    "student_answer": "Em hay đặt bí danh cho hai bảng khi viết truy vấn.",
+    "relation_label": "missing",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_DB1_029",
+    "reference_claim": "INNER JOIN chỉ trả về cặp dòng thỏa điều kiện ghép ở cả hai bảng.",
+    "student_answer": "Dù phía bên kia chẳng có bản ghi nào khớp thì inner join vẫn giữ dòng đó.",
+    "relation_label": "contradicted",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_OOP1_015",
+    "reference_claim": "Nạp chồng phương thức dùng cùng tên nhưng danh sách tham số khác nhau.",
+    "student_answer": "Hai hàm đều tên tính phí, một hàm nhận một số, hàm kia nhận hai số. Đó là nạp chồng.",
+    "relation_label": "supported",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_OOP1_015",
+    "reference_claim": "Nạp chồng phương thức dùng cùng tên nhưng danh sách tham số khác nhau.",
+    "student_answer": "Các hàm có thể được khai báo trong cùng một lớp.",
+    "relation_label": "missing",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  },
+  {
+    "question_id": "Q_OOP1_015",
+    "reference_claim": "Nạp chồng phương thức dùng cùng tên nhưng danh sách tham số khác nhau.",
+    "student_answer": "Để nạp chồng thì tên hàm phải khác còn danh sách tham số phải giống hệt.",
+    "relation_label": "contradicted",
+    "split": "train",
+    "language": "vi",
+    "data_origin": "authored_training_pair"
+  }
+]

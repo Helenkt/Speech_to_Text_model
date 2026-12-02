@@ -40,7 +40,7 @@ def decode_model_json(value: Any) -> Any:
 
 
 def validate_point_decisions(value: Any, points: list[str], statements: dict[str, str], *,
-                             isolate_local_errors: bool = False) -> dict:
+                             isolate_local_errors: bool = False, point_ids: dict[str, str] | None = None) -> dict:
     data = decode_model_json(value)
     if not isinstance(data, dict) or not isinstance(data.get("point_assessments"), list):
         raise ModelResponseError("missing_assessments", "Missing per-point assessments")
@@ -49,6 +49,8 @@ def validate_point_decisions(value: Any, points: list[str], statements: dict[str
         if not isinstance(item, dict):
             raise ModelResponseError("invalid_assessment", "Malformed point assessment")
         point, status, ids = item.get("point"), item.get("status"), item.get("evidence_ids")
+        if point_ids and isinstance(point, str) and point not in points:
+            point = point_ids.get(point, point)
         if not isinstance(point, str) or point not in points or point in seen:
             raise ModelResponseError("invalid_point", "Unknown or duplicate rubric point")
         if not isinstance(status, str) or status not in {"met", "partial", "missing", "contradicted", "unresolved"}:
@@ -69,6 +71,7 @@ def validate_point_decisions(value: Any, points: list[str], statements: dict[str
         # Ignore model-supplied quotes and scores; evidence comes only from source IDs.
         items.append({"point": point, "status": status, "reason": reason,
                       "evidence_quote": quotes[0] if quotes else "", "evidence_quotes": quotes})
+        items[-1]["model_status"] = status
         if local_error:
             items[-1].update(status="unresolved", review_reason="invalid_missing_evidence",
                              reason="Nhãn vắng ý nhưng lại dẫn chứng nội dung; cần đối chiếu lại ý này.")

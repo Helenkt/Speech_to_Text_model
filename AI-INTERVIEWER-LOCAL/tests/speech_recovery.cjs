@@ -50,7 +50,7 @@ function setup() {
     MediaRecorder: Recorder, AbortController, DOMException, Blob, FormData, Event, indexedDB,
     crypto: {randomUUID() {return '11111111-1111-4111-8111-111111111111';}},
     performance: {now() {return now += 13000;}}, console, setTimeout, clearTimeout, setInterval, clearInterval});
-  vm.runInContext(source + '\nglobalThis.audit = {state, checkMicrophone, restoreRecording, processSavedRecording, transcribeRecording,' +
+  vm.runInContext(source + '\nglobalThis.audit = {state, checkMicrophone, restoreRecording, processSavedRecording, transcribeRecording, applyTranscription,' +
     'recordingCache, showLogin, beginSession, setCache(fn) {recordingCache = fn;}, setSpeech(fn) {speechApi = fn;},' +
     'setProcessor(fn) {processSavedRecording = fn;}, setApi(fn) {api = fn;}, prepare(fn) {' +
     'renderQuestion = () => {}; pinTestMicrophone = async () => {}; startMicLevelMeter = () => () => {};' +
@@ -73,6 +73,24 @@ function setup() {
   identity();
   return {app, nodes, contexts, opens, cacheWrites, cacheDeletes, tracks, renderedMic, identity, saved, closed: () => closed};
 }
+test('the preview offers a retake or a recovery action without requiring typed text', () => {
+  const {app, nodes} = setup();
+  const result = {transcription_id: 't1', preview_sha256: 'preview', answer_stage: 'draft', text: '',
+    transcript_status: 'needs_review'};
+  const submit = nodes.get('submitAnswerButton');
+  for (const [action, label, disabled] of [
+    ['retake', 'Cần ghi âm lại', true],
+    ['replace_question', 'Đổi sang câu dự phòng', false],
+    ['submit_for_review', 'Gửi bản ghi để chấm lại', false],
+    ['continue_unscored', 'Tiếp tục với câu chưa có điểm', false],
+  ]) {
+    app.applyTranscription({...result, recording_recovery: {action, quality_failed: true, retakes_remaining: 1}});
+    assert.equal(submit.textContent, label);
+    assert.equal(submit.disabled, disabled);
+    assert.equal(app.state.currentRecordingAction, action);
+  }
+});
+
 test('a cancelled old microphone check must not unlock controls of the new owner', async () => {
   const {app, nodes, contexts, identity} = setup(); app.state.sessionMicCheck = null;
   const pending = app.checkMicrophone();

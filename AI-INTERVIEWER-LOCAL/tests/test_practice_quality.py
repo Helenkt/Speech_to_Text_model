@@ -11,6 +11,8 @@ from app.services.practice_rubric import prepare_practice_rubric
 from app.services.rubric_contract import rubric_hash
 from app.services.voice_evidence import project_voice_assessments, voice_risk
 from app.services.speech_to_text import _critical_decode_tokens
+from app.services.practice_grading import question_breakdown
+from app.services.teacher_review import compare_review_scores
 
 
 def question(points=None):
@@ -55,10 +57,39 @@ def test_local_uncertainty_preserves_the_other_criterion_points_and_feedback(tes
     assert grade['recognition_scope'] == 'criteria'
     breakdown = grade['score_breakdown']
     assert breakdown['confirmed_points'] == 4
+    assert breakdown['temporary_score'] == 4
+    assert breakdown['uncertain_weight_percent'] == 60 and breakdown['uncertainty_flag']
     assert breakdown['possible_score_interval'] == [4, 10]
     assert [item['status'] for item in breakdown['criteria']] == ['met', 'unresolved']
     feedback = question_feedback(q, text, grade)
     assert [item['status'] for item in feedback['items']] == ['met', 'unresolved']
+
+
+@pytest.mark.parametrize('unknown,flag', [(4, False), (5, False), (6, True)])
+def test_rubric_review_flag_uses_the_unresolved_weight_not_criterion_count(unknown, flag):
+    q = question()
+    q['key_point_weights'] = dict(zip(q['key_points'], [10 - unknown, unknown]))
+    grade = question_breakdown(q, {'point_assessments': [
+        {'point': q['key_points'][0], 'status': 'met'},
+        {'point': q['key_points'][1], 'status': 'unresolved'}]}, completed=True)
+    assert grade['score'] is None and grade['temporary_score'] == 10 - unknown
+    assert grade['uncertain_weight_percent'] == unknown * 10
+    assert grade['uncertainty_flag'] is flag
+
+
+@pytest.mark.parametrize('old_interval,old,new,recommend,gap', [
+    ([4, 10], None, 8, False, 0),
+    ([5.5, 5.5], 5.5, 8, True, 2.5),
+    ([4.8, 4.8], 4.8, 5.2, True, .4),
+    ([2, 5], None, 7, True, 2),
+])
+def test_score_gap_compares_supported_ranges(old_interval, old, new, recommend, gap):
+    original = {'status': 'insufficient_evidence' if old is None else 'final', 'score': old,
+                'possible_score_interval': old_interval, 'criteria': []}
+    revised = {'status': 'final', 'score': new, 'possible_score_interval': [new, new], 'criteria': []}
+    comparison = compare_review_scores(original, revised, pass_score=5)
+    assert comparison['recommend_manual_review'] is recommend and comparison['gap'] == gap
+    assert comparison['point_delta'] == (round(new - old, 2) if old is not None else None)
 
 
 @pytest.mark.parametrize('span', ['FIFO', 'không', 'not', '2', 'trước'])

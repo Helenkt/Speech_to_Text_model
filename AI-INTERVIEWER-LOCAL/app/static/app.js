@@ -68,6 +68,7 @@ const state = {
   ambientNoiseDbfs: null,
   currentTranscriptionId: null,
   currentPreviewSha256: null,
+  currentRecordingAction: "confirm",
   draftLoading: false,
   sessionFinishing: false,
   gradingWatchSequence: 0,
@@ -274,7 +275,7 @@ async function enterApp(user) {
   renderNavigation();
 
   try {
-    const [health, summary] = await Promise.all([api("/api/health"), api("/api/questions/summary")]);
+    const [health, summary] = await Promise.all([api("/api/runtime/client-settings"), api("/api/questions/summary")]);
     if (!active()) return;
     state.health = health;
     applySummary(summary);
@@ -584,6 +585,9 @@ async function generateQuestions(event) {
   if (counts.some((count) => !Number.isInteger(count) || count < 0 || count > 10) || counts.reduce((a, b) => a + b, 0) < 1) {
     teacherFeedback(el.generatorFeedback, "Chọn ít nhất 1 câu; mỗi độ khó tối đa 10 câu."); return;
   }
+  if (counts.reduce((total, count) => total + count, 0) > 20) {
+    teacherFeedback(el.generatorFeedback, "Mỗi lượt tạo tối đa 20 câu."); return;
+  }
   if (!el.generatedQuestionSubject.value) { teacherFeedback(el.generatorFeedback, "Chọn môn có dữ liệu nguồn trước khi tạo câu hỏi."); return; }
   state.generationBusy = true;
   teacherFeedback(el.generatorFeedback, "Đang sinh câu hỏi…", false);
@@ -599,15 +603,18 @@ async function generateQuestions(event) {
       easy_count: counts[0], medium_count: counts[1], hard_count: counts[2],
     }));
     const created = result.questions || [];
+    const levels = { Easy: "dễ", Medium: "trung bình", Hard: "khó" };
+    const failures = (result.failures || []).map((failure) =>
+      `Mức ${levels[failure.difficulty] || failure.difficulty}, còn ${failure.remaining} câu. ${failure.error}`);
     const ids = new Set(created.map((item) => item.generated_id));
     state.generatedQuestions = [...created, ...state.generatedQuestions.filter((item) => !ids.has(item.generated_id))];
     el.generatedQuestionStatus.value = "draft";
     el.generatedQuestionSearch.value = "";
     el.generatedDifficultyFilter.value = "";
     renderGeneratedQuestions();
-    const message = `Đã tạo ${created.length} câu; ${created.filter((item) => item.status === "draft").length} câu chờ duyệt.`;
-    teacherFeedback(el.generatorFeedback, message, false);
-    try { await loadGeneratedQuestions(); } catch (_) { teacherFeedback(el.generatorFeedback, `${message} Nhấn Làm mới để tải lại danh sách.`, false); }
+    const message = [`Đã tạo ${created.length} câu. ${created.filter((item) => item.status === "draft").length} câu chờ duyệt.`, ...failures].join(" ");
+    teacherFeedback(el.generatorFeedback, message, failures.length > 0);
+    try { await loadGeneratedQuestions(); } catch (_) { teacherFeedback(el.generatorFeedback, `${message} Nhấn Làm mới để tải lại danh sách.`, failures.length > 0); }
   } catch (error) { teacherFeedback(el.generatorFeedback, error.message); }
   finally {
     state.generationBusy = false;
@@ -1130,12 +1137,15 @@ function renderReviewQueue() {
     const selected = String(item.answer_id) === state.selectedReviewAnswerId;
     const analyzing = state.reviewAnalyzing.has(String(item.answer_id));
     const statusClass = item.reviewed_at ? "reviewed" : analyzing ? "processing" : item.strong_review_ready ? "pending" : "waiting";
-    const statusLabel = item.reviewed_at ? "Đã chốt" : analyzing ? "Đang xử lý" : item.strong_review_ready ? "Chờ quyết định" : "Chờ AI";
+    const statusLabel = item.reviewed_at ? "Đã chốt" : analyzing ? "Đang xử lý"
+      : item.manual_review_required ? "Cần giảng viên chấm"
+      : item.uncertainty_flag || item.grade_comparison?.recommend_manual_review ? "Cần xem lại"
+      : item.strong_review_ready ? "Chờ quyết định" : "Chờ chấm lại";
     const scoreText = item.reviewed_at
       ? `${reportNumber(item.final_score)}/100 điểm cuối`
       : item.strong_review_ready
-      ? `${reportNumber(item.review_ai_score)}/100 điểm đề xuất`
-      : "Model mạnh chưa hoàn tất";
+      ? rubricScoreLabel(item.review_score_breakdown, 100)
+      : rubricScoreLabel(item.original_score_breakdown, 100);
     return `<button type="button" class="review-answer-choice ${statusClass}${selected ? " selected" : ""}" data-review-answer="${escapeHtml(item.answer_id)}" data-review-session="${escapeHtml(item.session_id)}" aria-pressed="${selected}" ${state.reviewSaving ? "disabled" : ""}><span class="review-choice-heading"><strong>${escapeHtml(item.candidate_name)}</strong><i>${statusLabel}</i></span><span>${escapeHtml(item.exam_code || item.subject)} · Câu ${escapeHtml(item.sequence_number)}</span><small>${escapeHtml(item.question)}</small><span class="review-choice-score">${scoreText}</span></button>`;
   }).join("")
     : `<div class="empty-state">${state.teacherReviewsLoaded ? "Chưa có câu trả lời phù hợp." : "Chưa tải được dữ liệu. Nhấn Làm mới."}</div>`;
@@ -1157,8 +1167,14 @@ function reviewFromReport(report, answer, sessionId) {
     review_runtime: answer.voice?.review_runtime, review_confidence: answer.voice?.review_confidence,
     review_ai_feedback: e.review_ai_feedback, review_ai_evaluation: e.review_ai_evaluation,
     strong_review_ready: e.strong_review_ready === true,
+    auto_review_error: e.auto_review_error,
+    audio_recovery: e.audio_recovery === true, manual_review_required: e.manual_review_required === true,
+    original_score_breakdown: e.original_score_breakdown, review_score_breakdown: e.review_score_breakdown,
+    grade_comparison: e.grade_comparison, uncertainty_flag: e.uncertainty_flag, review_source: e.review_source,
+    review_ai_at: e.review_ai_at,
+    score_provisional: e.review_score_provisional, grading_pending: e.grading_pending,
     audio_required: false,
-    below_threshold: e.review_ai_score != null && Number(e.review_ai_score) < state.reviewThreshold,
+    below_threshold: e.below_threshold === true,
     can_accept_ai: e.can_accept_ai === true };
 }
 
@@ -1182,10 +1198,11 @@ function renderReviewDetail() {
   const strongReady = Boolean(item.strong_review_ready);
   const strongEvaluation = item.review_ai_evaluation || evaluation.review_ai_evaluation || {};
   const strongScore = item.review_ai_score ?? evaluation.review_ai_score;
-  const originalScore = item.original_ai_score ?? evaluation.ai_score ?? item.ai_score;
+  const originalScore = item.audio_recovery ? null : item.original_ai_score ?? evaluation.ai_score ?? item.ai_score;
   const finalScore = item.final_score ?? evaluation.final_score;
-  el.reviewOriginalScore.textContent = originalScore == null ? "—" : `${reportNumber(originalScore)}/100`;
-  el.reviewAiScore.textContent = strongReady && strongScore != null ? `${reportNumber(strongScore)}/100` : "—";
+  el.reviewOriginalScore.textContent = item.original_score_breakdown ? rubricScoreLabel(item.original_score_breakdown, 100)
+    : originalScore == null ? "—" : `${reportNumber(originalScore)}/100`;
+  el.reviewAiScore.textContent = strongReady ? rubricScoreLabel(item.review_score_breakdown, 100) : "—";
   el.reviewFinalScore.textContent = finalScore == null ? "Chờ duyệt" : `${reportNumber(finalScore)}/100`;
   el.reviewFinalScore.closest(".final")?.classList.toggle("confirmed", finalScore != null);
   el.reviewDecisionStatus.textContent = finalScore == null ? "Giảng viên quyết định" : `Đã chốt ${formatDate(item.reviewed_at || evaluation.reviewed_at)}`;
@@ -1193,9 +1210,12 @@ function renderReviewDetail() {
     : strongReady ? item.score_provisional ? "Cần xác minh" : "Đã xử lý" : "Chưa xử lý";
   el.reviewQuestion.textContent = item.question || "";
   el.reviewAnswerText.textContent = item.original_transcript || answer?.voice?.verified_transcript || answer?.answer || item.answer_text || "Chưa có nội dung";
-  el.reviewStrongTranscript.textContent = analyzing ? "Đang chuyển lại voice thành text…" : item.review_transcript || answer?.voice?.review_transcript || "Chưa xử lý";
+  el.reviewStrongTranscript.textContent = analyzing ? "Đang xử lý câu trả lời…" : item.review_transcript || answer?.voice?.review_transcript || "Chưa xử lý";
   el.reviewStrongTranscript.closest(".review-answer-block")?.classList.toggle("is-loading", analyzing);
-  el.reviewStrongModel.textContent = strongReady ? `${item.review_model || answer?.voice?.review_model || "large-v3"} · ${item.review_runtime || answer?.voice?.review_runtime || "local"}` : "";
+  el.reviewStrongModel.textContent = strongReady
+    ? item.review_source === "transcript" ? "Dùng bản chép lời đã lưu"
+      : `${item.review_model || answer?.voice?.review_model || "large-v3"} · ${item.review_runtime || answer?.voice?.review_runtime || "local"}`
+    : "";
   el.reviewAiFeedback.textContent = item.review_ai_feedback || strongEvaluation.feedback || evaluation.review_ai_feedback || "Chưa có nhận xét từ lượt chấm lại";
   el.reviewReferenceAnswer.textContent = answer?.reference_answer || "Chưa tải được đáp án tham khảo";
   el.reviewRawTranscript.textContent = answer?.voice?.raw_transcript || "Chưa có bản STT gốc";
@@ -1209,16 +1229,39 @@ function renderReviewDetail() {
   const audioId = answer ? answer.voice?.audio_available ? answer.voice.transcription_id : "" : item.audio_available === false ? "" : item.transcription_id;
   const belowThreshold = strongReady && (item.below_threshold ?? Number(strongScore || 0) < state.reviewThreshold);
   const canAcceptAi = strongReady && item.can_accept_ai === true;
-  el.reviewPolicyNotice.classList.toggle("required", belowThreshold || !strongReady);
+  const comparison = item.grade_comparison;
+  const uncertainty = item.review_score_breakdown || item.original_score_breakdown;
+  el.reviewPolicyNotice.classList.toggle("required", Boolean(item.manual_review_required || belowThreshold
+    || item.uncertainty_flag || comparison?.recommend_manual_review));
   el.reviewPolicyNotice.textContent = analyzing
-    ? "AI đang xử lý lại voice. Giảng viên vẫn có thể nghe và lưu điểm tự chấm ngay."
+    ? "AI đang chấm lại. Giảng viên vẫn có thể nghe bản ghi và lưu điểm tự chấm."
+    : item.auto_review_error ? item.auto_review_error
+    : belowThreshold
+    ? "Điểm chấm lại dưới trung bình. Giảng viên cần chấm và lưu nhận xét."
+    : item.manual_review_required
+    ? "Kết quả còn cần xác minh. Giảng viên tự chấm theo rubric và có thể nghe lại bản ghi."
+    : comparison?.recommend_manual_review
+    ? "Hai lượt chấm có chênh lệch đáng kể. Nên đối chiếu các ý thay đổi và tự chấm lại."
+    : item.uncertainty_flag
+    ? "Phần chưa chắc chiếm trên 50% trọng số. Có thể chạy AI mạnh hoặc tự chấm."
     : !strongReady
-    ? "Chưa có kết quả từ model mạnh. Hệ thống sẽ xử lý lại voice trước khi cho phép dùng điểm AI."
+    ? "Có thể chạy AI mạnh chấm lại hoặc tự chấm theo rubric."
     : !canAcceptAi
     ? "Điểm AI còn cần xác minh bằng chứng nên chưa thể dùng. Giảng viên có thể tự chấm; nghe voice là tùy chọn."
-    : belowThreshold
-    ? "Điểm AI dưới trung bình. Giảng viên có thể nghe voice bao nhiêu lần tùy ý, dùng điểm AI hoặc tự chấm lại."
     : "Giảng viên có thể dùng điểm AI, tự chấm lại, hoặc nghe voice bao nhiêu lần tùy ý.";
+  const range = uncertainty?.possible_score_interval;
+  const rangeLabel = uncertainty?.score == null && Array.isArray(range) && Number.isFinite(uncertainty.uncertain_weight_percent)
+    ? `Khoảng ${reportNumber(range[0] * 10)}–${reportNumber(range[1] * 10)}/100 · ${reportNumber(uncertainty.uncertain_weight_percent)}% trọng số chưa chắc` : "";
+  const comparisonLabel = comparison?.pass_threshold_crossed ? "Hai lượt nằm khác phía ngưỡng trung bình"
+    : comparison?.recommend_manual_review ? `Chênh ít nhất ${reportNumber(comparison.gap)}/10` : "";
+  const deltaLabel = Number.isFinite(comparison?.point_delta)
+    ? `Điểm theo rubric lượt mạnh ${comparison.point_delta >= 0 ? "+" : "−"}${reportNumber(Math.abs(comparison.point_delta))}/10 so với lượt đầu` : "";
+  el.reviewScoreComparison.textContent = [deltaLabel, rangeLabel, comparisonLabel].filter(Boolean).join(" · ");
+  el.reviewScoreComparison.classList.toggle("hidden", !el.reviewScoreComparison.textContent);
+  const changes = comparison?.changed_criteria || [];
+  el.reviewCriterionChanges.innerHTML = changes.map(item => `<li>${escapeHtml(item.point)} (${reportNumber(item.max_points * 10)} điểm) · ${escapeHtml(ASSESSMENT_STATUS[item.old_status]?.label || item.old_status)} → ${escapeHtml(ASSESSMENT_STATUS[item.new_status]?.label || item.new_status)}</li>`).join("");
+  el.reviewCriterionChanges.classList.toggle("hidden", !changes.length);
+  el.reviewRunAiButton.disabled = analyzing || state.reviewSaving || Boolean(item.grading_pending);
   el.reviewAcceptAiButton.classList.toggle("hidden", !canAcceptAi);
   if (el.reviewAudio.dataset.transcriptionId !== (audioId || "")) {
     el.reviewAudio.pause?.();
@@ -1249,7 +1292,9 @@ function renderReviewHistory(item) {
     return;
   }
   el.reviewHistoryRows.innerHTML = history.length
-    ? history.slice().reverse().map((entry) => `<article class="review-history-item"><div><strong>${reportNumber(entry.teacher_score)}/100</strong><span>${escapeHtml(entry.reviewed_by || "Giảng viên")} · ${escapeHtml(formatDate(entry.created_at))}</span></div><p>${escapeHtml(entry.feedback || "Không có nhận xét")}</p><small>Từ ${reportNumber(entry.previous_final_score)} lên ${reportNumber(entry.teacher_score)} điểm</small></article>`).join("")
+    ? history.slice().reverse().map((entry) => entry.kind
+      ? `<article class="review-history-item"><div><strong>${rubricScoreLabel(entry.breakdown, 100)}</strong><span>${entry.kind === "original_ai" ? "AI ban đầu" : "AI chấm lại"} · ${escapeHtml(formatDate(entry.created_at))}</span></div></article>`
+      : `<article class="review-history-item"><div><strong>${reportNumber(entry.teacher_score)}/100</strong><span>${escapeHtml(entry.reviewed_by || "Giảng viên")} · ${escapeHtml(formatDate(entry.created_at))}</span></div><p>${escapeHtml(entry.feedback || "Không có nhận xét")}</p><small>${reportNumber(entry.previous_final_score)} → ${reportNumber(entry.teacher_score)} điểm</small></article>`).join("")
     : '<p class="muted">Chưa có lần chấm nào.</p>';
 }
 
@@ -1257,16 +1302,23 @@ async function loadReviewHistory(item, { refresh = false } = {}) {
   const answerId = String(item?.answer_id || "");
   if (!answerId || state.reviewHistoryLoading.has(answerId)) return;
   if (!refresh && state.reviewHistoryCache.has(answerId)) { renderReviewDetail(); return; }
+  const active = authGuard();
   state.reviewHistoryLoading.add(answerId); renderReviewDetail();
   try {
     const result = await api(`/api/teacher/answers/${encodeURIComponent(answerId)}/reviews`);
-    state.reviewHistoryCache.set(answerId, result.reviews || []);
+    if (!active()) return;
+    state.reviewHistoryCache.set(answerId, [...(result.ai_reviews || []), ...(result.reviews || [])]
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))));
   } catch (error) {
-    state.reviewHistoryCache.set(answerId, []);
-    teacherFeedback(el.reviewFormFeedback, `Không tải được lịch sử chấm: ${error.message}`);
+    if (active()) {
+      state.reviewHistoryCache.set(answerId, []);
+      teacherFeedback(el.reviewFormFeedback, `Không tải được lịch sử chấm: ${error.message}`);
+    }
   } finally {
-    state.reviewHistoryLoading.delete(answerId);
-    if (String(reviewItem()?.answer_id || "") === answerId) renderReviewDetail();
+    if (active()) {
+      state.reviewHistoryLoading.delete(answerId);
+      if (String(reviewItem()?.answer_id || "") === answerId) renderReviewDetail();
+    }
   }
 }
 
@@ -1285,18 +1337,19 @@ async function loadReviewEvidence(item) {
 
 async function loadStrongReview(item) {
   const answerId = String(item?.answer_id || "");
-  if (!answerId || item.strong_review_ready || state.reviewAnalyzing.has(answerId)) return;
+  if (!answerId || item.grading_pending || state.reviewAnalyzing.has(answerId)) return;
+  const active = authGuard();
   state.reviewAnalyzing.add(answerId);
   renderReviewQueue(); renderReviewDetail();
   try {
-    const result = await api(`/api/teacher/answers/${encodeURIComponent(answerId)}/ai-review`, { method: "POST" });
+    const result = await api(`/api/teacher/answers/${encodeURIComponent(answerId)}/ai-review?source=auto&retry=${Boolean(item.strong_review_ready)}`, { method: "POST" });
+    if (!active()) return;
     const current = state.reviewQueue.find(entry => String(entry.answer_id) === answerId);
     if (current && current !== item) Object.assign(current, result);
     if (state.manualReviewItem && String(state.manualReviewItem.answer_id) === answerId) Object.assign(state.manualReviewItem, result);
     Object.assign(item, result, {
       ai_score: result.review_ai_score,
       feedback: result.review_ai_feedback,
-      review_policy: result.below_threshold ? "teacher_decision_recommended" : "teacher_choice",
     });
     const report = state.reviewReportCache.get(item.session_id);
     const answer = report?.answers?.find((entry) => String(entry.answer_id) === answerId);
@@ -1304,16 +1357,21 @@ async function loadStrongReview(item) {
       answer.voice = { ...(answer.voice || {}), review_transcript: result.review_transcript,
         review_model: result.review_model, review_runtime: result.review_runtime,
         review_confidence: result.review_confidence, review_processed_at: result.review_processed_at };
-      answer.evaluation = { ...(answer.evaluation || {}), review_ai_score: result.review_ai_score,
-        review_ai_feedback: result.review_ai_feedback, review_ai_evaluation: result.review_ai_evaluation,
-        review_ai_at: result.review_processed_at };
+      const {score_provisional, ...reviewFields} = result;
+      answer.evaluation = { ...(answer.evaluation || {}), ...reviewFields,
+        review_score_provisional: score_provisional };
     }
+    void loadReviewHistory(item, { refresh: true });
   } catch (error) {
-    teacherFeedback(el.reviewFormFeedback, `Không thể chạy model mạnh: ${error.message}`);
+    if (active() && String(reviewItem()?.answer_id) === answerId) {
+      teacherFeedback(el.reviewFormFeedback, `Không thể chạy model mạnh: ${error.message}`);
+    }
   } finally {
-    state.reviewAnalyzing.delete(answerId);
-    rememberReviewDraft();
-    renderReviewQueue(); renderReviewDetail();
+    if (active()) {
+      state.reviewAnalyzing.delete(answerId);
+      rememberReviewDraft();
+      renderReviewQueue(); renderReviewDetail();
+    }
   }
 }
 
@@ -1326,7 +1384,6 @@ async function selectReviewAnswer(answerId) {
   const item = reviewItem();
   if (item) {
     await Promise.all([loadReviewEvidence(item), loadReviewHistory(item)]);
-    await loadStrongReview(item);
   }
 }
 
@@ -1367,7 +1424,9 @@ async function submitTeacherReview(event, action = "manual") {
   rememberReviewDraft(); state.reviewSaving = true; teacherFeedback(el.reviewFormFeedback, ""); renderReviewDetail(); renderReviewQueue();
   let saved = false;
   try {
-    await api(`/api/teacher/answers/${encodeURIComponent(item.answer_id)}/review`, jsonOptions("PATCH", { action, score, feedback }));
+    const decision = { action, score, feedback };
+    if (action === "accept_ai" && item.review_ai_at) decision.expected_review_ai_at = item.review_ai_at;
+    await api(`/api/teacher/answers/${encodeURIComponent(item.answer_id)}/review`, jsonOptions("PATCH", decision));
     saved = true; state.reviewEvidenceSequence += 1; state.lastReviewedSessionId = item.session_id;
     state.reviewHistoryCache.delete(String(item.answer_id));
     delete state.reviewDrafts[String(item.answer_id)]; state.reviewReportCache.delete(item.session_id);
@@ -1767,6 +1826,7 @@ function renderQuestion() {
   setVoiceStage("idle");
   state.currentTranscriptionId = null;
   state.currentPreviewSha256 = null;
+  state.currentRecordingAction = "confirm";
   state.draftLoading = true;
   el.charCount.textContent = "0 ký tự";
   el.submitAnswerButton.disabled = true;
@@ -1857,7 +1917,11 @@ function pointAssessmentHtml(assessments, breakdown = null, transcript = null) {
     const criterion = criteria.get(item.point);
     const unresolved = item.needs_review || criterion?.needs_verification;
     const status = unresolved ? ASSESSMENT_STATUS.unresolved : ASSESSMENT_STATUS[criterion?.status || item.status] || ASSESSMENT_STATUS.unresolved;
-    const points = criterion ? `<span class="criterion-score">${!unresolved && Number.isFinite(criterion.earned_points) ? reportNumber(criterion.earned_points) : "Chưa xác minh"} / ${reportNumber(criterion.max_points)} điểm</span>` : "";
+    const shownPoints = criterion?.display_points ?? (!unresolved ? criterion?.earned_points : null);
+    const hasEstimate = unresolved && item.review_reason === "evidence_disagreement"
+      && item.voice_evidence_status !== "unverified" && ["met", "contradicted"].includes(item.proposed_status);
+    const numeric = Number.isFinite(shownPoints) && (!unresolved || hasEstimate);
+    const points = criterion ? `<span class="criterion-score">${numeric ? reportNumber(shownPoints) : "Chưa xác minh"} / ${reportNumber(criterion.max_points)} điểm${numeric && unresolved ? " tạm tính" : ""}</span>` : "";
     const quoteIsLiteral = typeof transcript === "string" && typeof item.evidence_quote === "string"
       && item.evidence_quote.trim() && transcript.includes(item.evidence_quote);
     const evidence = quoteIsLiteral
@@ -1901,7 +1965,9 @@ function renderEvaluation(evaluation, completed) {
 async function submitCurrentAnswer() {
   if (state.recordingRequest?.opening || state.speechBusy || state.answerSubmitting || state.draftLoading || state.sessionFinishing || state.recorder) return;
   const answer = el.answerText.value.trim();
-  if (!answer || !state.currentTranscriptionId) {
+  const recordingAction = state.currentRecordingAction || "confirm";
+  if (recordingAction === "retake") return;
+  if ((!answer && recordingAction === "confirm") || !state.currentTranscriptionId) {
     toast("Vui lòng ghi âm câu trả lời trước khi gửi.", true);
     return;
   }
@@ -1964,7 +2030,10 @@ async function submitCurrentAnswer() {
       } else {
         state.currentQuestion = result.next_question;
         renderQuestion();
-        toast("Đã xác nhận câu trả lời.");
+        toast(result.question_replaced ? "Đã chuyển sang câu dự phòng cùng nội dung."
+          : result.recording_action === "submit_for_review" ? "Đã lưu voice để chấm lại."
+          : result.recording_action === "continue_unscored" ? "Đã lưu câu chưa đủ âm thanh để chấm."
+          : "Đã xác nhận câu trả lời.");
       }
     } else if (state.session.interview_mode === "practice") {
       renderEvaluation(result.evaluation, result.completed);
@@ -2116,9 +2185,12 @@ function renderGradingStatus(grading, origin) {
   const failed = grading.state === "failed";
   const count = Number(grading.answer_count || 0);
   const processed = Number(grading.processed_count || 0);
+  const initial = grading.initial_processed_count ?? processed;
   const message = ready ? "Đã chấm xong và lưu kết quả."
     : failed ? `Chấm bài bị gián đoạn. ${grading.error || "Câu trả lời và ghi âm vẫn được giữ."}`
-      : `${grading.state === "queued" ? "Đang chờ bộ chấm" : "Đang chấm bài"} · ${processed}/${count} câu. Câu trả lời và ghi âm đã được lưu.`;
+      : origin === "teacher" && initial > processed
+        ? `Đã chấm lần đầu ${initial}/${count} câu. Đang đối chiếu ${initial - processed} câu.`
+        : `${grading.state === "queued" ? "Đang chờ bộ chấm" : "Đang chấm bài"} · ${processed}/${count} câu. Câu trả lời và ghi âm đã được lưu.`;
   if (origin === "real") {
     el.realGradingStatus.textContent = message;
     return;
@@ -2147,7 +2219,7 @@ async function watchSessionGrading(sessionId, origin) {
       if (!active()) return;
       if (!grading.report_ready || origin === "real") renderGradingStatus(grading, origin);
       failures = 0;
-      const revision = JSON.stringify([grading.state, grading.processed_count, grading.pending_count, grading.attempts]);
+      const revision = JSON.stringify([grading.state, grading.initial_processed_count, grading.processed_count, grading.pending_count, grading.attempts]);
       if (origin !== "real" && (grading.report_ready || grading.report_available) && revision !== reportRevision) {
         const report = await speechApi(origin === "teacher"
           ? `/api/teacher/results/${encodeURIComponent(sessionId)}` : `/api/interviews/${encodeURIComponent(sessionId)}/report`);
@@ -2204,8 +2276,18 @@ function practiceScoreIsFinal(grade) {
   return grade?.status === "final" && Number.isFinite(grade.score) && grade.score >= 0 && grade.score <= 10;
 }
 
+function rubricScoreLabel(grade, scale = 10) {
+  if (grade?.technical_failure === "model_timeout") return "Lượt chấm hết thời gian";
+  if (grade?.technical_failure) return "Lượt chấm gặp lỗi";
+  if (["invalid_rubric", "score_mismatch"].includes(grade?.status)) return "Chưa chốt";
+  const score = grade?.score ?? grade?.temporary_score;
+  if (!Number.isFinite(score)) return grade?.status === "pending" ? "Đang chấm" : "Chưa đủ căn cứ";
+  return `${reportNumber(score * scale / 10)}/${scale}${grade.score == null ? " tạm tính" : ""}`;
+}
+
 function practiceGradeStatus(grade) {
   if (practiceScoreIsFinal(grade)) return "Đã chốt";
+  if (Number.isFinite(grade?.temporary_score)) return "Điểm đề xuất, còn ý cần xem lại";
   return { pending: "Đang chấm", insufficient_evidence: "Chưa đủ bằng chứng",
     invalid_rubric: "Rubric cần kiểm tra", score_mismatch: "Điểm cần đối chiếu" }[grade?.status] || "Chưa chốt";
 }
@@ -2216,7 +2298,7 @@ function renderPracticeGrading(grading) {
   el.practiceSessionGrade.textContent = grading
     ? `Trạng thái toàn phiên: ${practiceGradeStatus(grading.session)}` : "";
   const rows = (groups, competency) => (Array.isArray(groups) ? groups : []).map(group => {
-    const score = practiceScoreIsFinal(group) ? `${reportNumber(group.score)}/10` : "Chưa chốt";
+    const score = rubricScoreLabel(group);
     const label = competency ? `${group.subject} · ${group.competency}` : group.subject;
     return `<tr><th scope="row">${escapeHtml(label)}</th><td>${score}</td><td>${reportNumber(group.scored_question_count)}/${reportNumber(group.question_count)} câu</td><td>${practiceGradeStatus(group)}</td></tr>`;
   }).join("") || '<tr><td colspan="4">Chưa có câu trả lời để tổng hợp.</td></tr>';
@@ -2226,7 +2308,7 @@ function renderPracticeGrading(grading) {
 
 function practiceQuestionGradeHtml(grade) {
   if (!grade) return "";
-  const score = practiceScoreIsFinal(grade) ? `${reportNumber(grade.score)}/10` : "Chưa chốt";
+  const score = rubricScoreLabel(grade);
   const criteria = Array.isArray(grade.criteria) ? grade.criteria : [];
   const coverage = criteria.length ? ` · ${reportNumber(grade.resolved_criterion_count)}/${criteria.length} tiêu chí đã xác minh` : "";
   const interval = grade.possible_score_interval;
@@ -2234,7 +2316,8 @@ function practiceQuestionGradeHtml(grade) {
     && interval.length === 2 && interval.every(value => Number.isFinite(value) && value >= 0 && value <= 10)
     && interval[0] <= interval[1]
     ? `<p>Điểm đã xác minh: ${Number(grade.resolved_criterion_count) > 0 ? `${reportNumber(grade.confirmed_points)}/10` : "—"} · Khoảng điểm còn có thể đạt: ${reportNumber(interval[0])}–${reportNumber(interval[1])}/10</p>` : "";
-  return `<div class="practice-question-grade"><strong>Điểm câu: ${score}</strong><span>${practiceGradeStatus(grade)}${coverage}</span>${bounds}</div>`;
+  const flag = grade.uncertainty_flag ? ` · Cần xem lại (${reportNumber(grade.uncertain_weight_percent)}% trọng số chưa chắc)` : "";
+  return `<div class="practice-question-grade"><strong>Điểm câu: ${score}</strong><span>${practiceGradeStatus(grade)}${coverage}${flag}</span>${bounds}</div>`;
 }
 
 function dismissReportDialog() {
@@ -2290,12 +2373,20 @@ function renderReport(report) {
   el.reportTotalScore.textContent = scoredAnswerCount ? `${reportNumber(total)}/${scoredAnswerCount * 100}` : "—";
   el.reportCoverage.textContent = `Đã xác minh ${scoredAnswerCount}/${answers.length} câu. ${wholeReady ? "Đã có điểm cuối cho toàn bài." : "Chưa có điểm cuối cho toàn bài."}`;
   el.reportPercentage.textContent = wholeReady ? `${reportNumber(wholeAverage)}%` : "—";
-  el.reportScore.textContent = wholeReady ? reportNumber(practice ? wholeAverage / 10 : wholeAverage) : "—";
+  const practiceEstimate = practice && !wholeReady && answers.length > 0
+    && practiceGrade?.question_count === answers.length && Number.isFinite(practiceGrade.temporary_score);
+  el.reportScore.textContent = wholeReady ? reportNumber(practice ? wholeAverage / 10 : wholeAverage)
+    : practiceEstimate ? reportNumber(practiceGrade.temporary_score) : "—";
   el.reportVerdict.textContent = wholeReady ? summary.overall_verdict || "Đã chấm"
-    : session.interview_mode === "practice" ? "Chưa đủ điểm toàn bài" : "Chờ giảng viên xác nhận";
+    : practiceEstimate ? "Điểm tạm theo rubric" : practice ? "Đang chờ xử lý" : "Chờ giảng viên xác nhận";
+  const scoredOnlyText = scoredAnswerCount
+    ? practice ? `Trung bình ${scoredAnswerCount} câu đã chấm: ${reportNumber(practiceGrade?.scored_only_average ?? total / scoredAnswerCount / 10)}/10. `
+      : `Điểm trên phần đã chấm: ${reportNumber(total)}/${scoredAnswerCount * 100}. `
+    : "";
   el.reportSummaryText.textContent = answers.length
     ? wholeReady ? `Báo cáo tổng hợp ${answers.length} câu đã trả lời.`
-      : `${!practice && scoredAnswerCount ? `Điểm trên phần đã chấm: ${reportNumber(total)}/${scoredAnswerCount * 100}. ` : ""}Còn ${answers.length - scoredAnswerCount} câu chưa có điểm đã xác minh.`
+      : practiceEstimate ? `Còn ${answers.length - scoredAnswerCount} câu chưa có điểm đã xác minh. Điểm tạm được tính theo trọng số của từng ý.`
+      : `${scoredOnlyText}Còn ${answers.length - scoredAnswerCount} câu chưa có điểm đã xác minh.`
     : "Phiên kết thúc trước khi có câu trả lời để chấm điểm.";
   const learning = practice ? summary.learning_feedback : null;
   const learningLabels = items => items.map(item => `${item.message} (câu ${item.answers.map(ref => ref.sequence_number).join(", ")})`);
@@ -2333,16 +2424,23 @@ function renderReport(report) {
       const assessments = pointAssessmentHtml(evaluation.point_assessments, breakdown, gradedTranscript);
       const voice = state.reportOrigin === "teacher" && item.voice?.audio_available
         ? `<div class="report-voice"><h4>Voice gốc</h4><audio controls preload="none" src="/api/teacher/transcriptions/${encodeURIComponent(item.voice.transcription_id)}/audio">Trình duyệt không phát được voice.</audio><div class="transcript-compare"><div><span>STT gốc</span><p>${escapeHtml(item.voice.raw_transcript || "—")}</p></div><div><span>Bản xác minh</span><p>${escapeHtml(item.voice.verified_transcript || item.answer)}</p></div></div></div>` : "";
-      const scoreAudit = `<div class="score-audit"><div><span>Điểm AI đề xuất</span><strong>${evaluation.score_provisional ? "Chờ xác minh" : reportNumber(proposedScore)}</strong></div><div><span>Điểm cuối</span><strong>${hasFinalScore ? reportNumber(evaluation.final_score) : session.interview_mode === "practice" ? "Chưa chốt" : "Chờ duyệt"}</strong></div>${evaluation.teacher_score == null ? "" : `<div><span>Giảng viên</span><strong>${reportNumber(evaluation.teacher_score)}</strong></div>`}</div>`;
+      const proposedBreakdown = evaluation.review_score_breakdown || evaluation.original_score_breakdown;
+      const proposalLabel = proposedBreakdown ? rubricScoreLabel(proposedBreakdown, 100)
+        : evaluation.score_provisional ? "Chờ xác minh" : reportNumber(proposedScore);
+      const scoreAudit = `<div class="score-audit"><div><span>Điểm AI đề xuất</span><strong>${proposalLabel}</strong></div><div><span>Điểm cuối</span><strong>${hasFinalScore ? reportNumber(evaluation.final_score) : session.interview_mode === "practice" ? "Chưa chốt" : "Chờ duyệt"}</strong></div>${evaluation.teacher_score == null ? "" : `<div><span>Giảng viên</span><strong>${reportNumber(evaluation.teacher_score)}</strong></div>`}</div>`;
       const teacherFeedback = evaluation.teacher_feedback
         ? `<div class="teacher-feedback"><strong>Nhận xét của giảng viên</strong><p>${escapeHtml(evaluation.teacher_feedback)}</p></div>` : "";
       const feedback = practice ? evaluation.learning_feedback : null;
       const evidence = feedback ? [...new Set(feedback.items.flatMap(criterion => criterion.evidence_quotes || []))]
         .filter(quote => typeof quote === "string" && quote.trim() && gradedTranscript.includes(quote)) : [];
-      const studentScore = breakdown ? practiceScoreIsFinal(breakdown) ? `Điểm câu: ${reportNumber(breakdown.score)}/10` : "Chờ xác minh, chưa có điểm cuối" : "Chưa có điểm câu";
+      const studentScore = breakdown ? `Điểm câu: ${rubricScoreLabel(breakdown)}` : "Chưa có điểm câu";
+      const pendingExamScore = !practice && evaluation.grading_pending && !hasFinalScore
+        ? (evaluation.initial_score_available
+          ? `Điểm lần đầu: ${rubricScoreLabel(evaluation.original_score_breakdown, 100)} · Đang đối chiếu`
+          : "Đang chấm câu trả lời") : "";
       return `<article class="report-answer-card">
         <h3>Câu ${escapeHtml(item.sequence_number)}: ${escapeHtml(item.question?.question || "")}</h3>
-        <p class="report-answer-score">${practice ? studentScore : evaluation.score_provisional && !hasFinalScore ? "Chờ xác minh, chưa có điểm cuối" : `${reportNumber(score)}/100 ${hasFinalScore ? "điểm" : "điểm AI đề xuất · Chờ giảng viên"}`}${evaluation.verdict && !evaluation.score_provisional ? ` · ${escapeHtml(evaluation.verdict)}` : ""}</p>
+        <p class="report-answer-score">${pendingExamScore || (practice ? studentScore : evaluation.score_provisional && !hasFinalScore ? "Chờ xác minh, chưa có điểm cuối" : `${reportNumber(score)}/100 ${hasFinalScore ? "điểm" : "điểm AI đề xuất · Chờ giảng viên"}`)}${evaluation.verdict && !evaluation.score_provisional && !pendingExamScore ? ` · ${escapeHtml(evaluation.verdict)}` : ""}</p>
         ${feedback ? "" : review}
         ${state.reportOrigin === "teacher" && item.answer_id != null ? `<button type="button" class="button secondary compact report-review-button" data-report-review-session="${escapeHtml(state.currentTeacherReportSessionId)}" data-report-review-answer="${escapeHtml(item.answer_id)}">Chấm lại câu này</button>` : ""}
         <p class="report-answer-text"><strong>Trả lời:</strong> ${escapeHtml(item.answer || "Chưa có nội dung")}</p>
@@ -2904,7 +3002,7 @@ async function restoreRecording() {
       const response = await speechApi(`/api/interviews/${encodeURIComponent(sessionId)}/draft`);
       if (!active()) return;
       state.session.recording_allowed = response.can_record || !state.sessionMicCheck?.ready;
-      if (response.draft && !response.recording_in_progress && !(saved?.blob && !saved.jobId)) {
+      if (response.draft && !response.recording_in_progress && (!response.can_record || !(saved?.blob && !saved.jobId))) {
         state.savedRecording = saved;
         applyTranscription(response.draft);
         el.submitAnswerButton.disabled = !response.can_confirm;
@@ -2938,9 +3036,18 @@ async function restoreRecording() {
 
 function renderTranscriptWarnings(result) {
   const spans = Array.isArray(result?.uncertain_spans) ? result.uncertain_spans.filter(value => typeof value === "string" && value.trim()) : [];
-  const uncertain = result?.transcript_status === "needs_review" || spans.length > 0;
+  const recovery = result?.attempt?.recovery || result?.recording_recovery;
+  const uncertain = recovery?.quality_failed || result?.transcript_status === "needs_review" || spans.length > 0;
+  const guidance = {
+    retake: `Hãy ghi âm lại câu này. Còn ${recovery?.retakes_remaining ?? 0} lượt trước khi chuyển sang phương án khác.`,
+    replace_question: "Bạn có thể đổi sang câu dự phòng cùng kiến thức và độ khó.",
+    submit_for_review: "Bản ghi sẽ được giữ để chấm lại sau khi nộp bài.",
+    continue_unscored: "Chưa có câu dự phòng tương đương. Bạn có thể ghi lại hoặc tiếp tục với câu này chưa có điểm.",
+  };
+  const warning = spans.length ? `Chưa nghe rõ: ${spans.slice(0, 8).join(" · ")}.`
+    : recovery?.reason || "Bản chép lời còn đoạn chưa rõ.";
   el.transcriptUncertainty.textContent = uncertain
-    ? `Chưa chắc${spans.length ? ` các đoạn: ${spans.slice(0, 8).join(" · ")}` : " một số đoạn trong bản chép lời"}. Bạn có thể ghi âm lại nếu nội dung chưa đúng lời nói.` : "";
+    ? `${warning} ${guidance[recovery?.action] || "Bạn có thể ghi âm lại nếu nội dung chưa đúng lời nói."}` : "";
   el.transcriptUncertainty.classList.toggle("hidden", !uncertain);
 }
 
@@ -2948,17 +3055,26 @@ function applyTranscription(result) {
   state.health.speech_to_text.ready = true;
   state.currentTranscriptionId = result.transcription_id || null;
   state.currentPreviewSha256 = result.preview_sha256 || null;
+  const recovery = result.attempt?.recovery || result.recording_recovery;
+  state.currentRecordingAction = recovery?.action || "confirm";
   el.answerText.value = result.text;
   renderTranscriptWarnings(result);
   el.answerText.dispatchEvent(new Event("input"));
-  el.submitAnswerButton.disabled = !state.currentTranscriptionId || result.audio_saved === false
+  el.submitAnswerButton.disabled = state.currentRecordingAction === "retake" || !state.currentTranscriptionId || result.audio_saved === false
     || (deferredSession() && (!state.currentPreviewSha256 || (result.answer_stage || result.stage || "draft") !== "draft"));
-  el.recordingStatus.textContent = result.transcript_status === "needs_review"
+  const labels = {retake: "Cần ghi âm lại", replace_question: "Đổi sang câu dự phòng",
+    submit_for_review: "Gửi bản ghi để chấm lại", continue_unscored: "Tiếp tục với câu chưa có điểm"};
+  if (deferredSession()) {
+    el.submitAnswerButton.textContent = labels[state.currentRecordingAction]
+      || (Number(state.session.answered_count) + 1 >= Number(state.session.requested_count)
+        ? "Xác nhận và kết thúc" : "Xác nhận và tiếp tục");
+  }
+  el.recordingStatus.textContent = recovery?.quality_failed || result.transcript_status === "needs_review"
     ? "Bản ghi đã lưu · còn đoạn cần xác minh."
     : "Bản ghi tạm đã lưu · chờ xác nhận";
   if (result.recording_report) renderMicrophoneResult(result.recording_report, "recording");
   el.recordButton.textContent = "● Ghi âm lại";
-  setVoiceStage("verify");
+  setVoiceStage(state.currentRecordingAction === "retake" ? "error" : "verify");
 }
 
 async function processSavedRecording() {
@@ -2981,6 +3097,7 @@ async function processSavedRecording() {
   const started = performance.now();
   const owned = () => owner() && run === state.speechRun;
   const active = () => owned() && state.savedRecording === saved;
+  let refreshClosedExam = false;
   let waitingLabel = "Đang lưu bản ghi vào hệ thống";
   const updateWaiting = () => {
     if (active()) el.recordingStatus.textContent = `${waitingLabel} · ${Math.floor((performance.now() - started) / 1000)} giây`;
@@ -3033,6 +3150,7 @@ async function processSavedRecording() {
   } catch (error) {
     clearInterval(waitingTimer);
     if (!active()) return;
+    refreshClosedExam = error.status === 409 && !saved.jobId && deferredSession() && state.session?.interview_mode === "real";
     el.recordingStatus.textContent = "Chưa lấy được kết quả · bản ghi vẫn được giữ để thử lại";
     el.retryRecordingButton.classList.remove("hidden");
     setVoiceStage("error");
@@ -3046,6 +3164,7 @@ async function processSavedRecording() {
       el.microphoneSelect.disabled = false;
       el.checkMicrophoneButton.disabled = false;
       el.finishPracticeButton.disabled = false;
+      if (refreshClosedExam) void restoreRecording();
     }
   }
 }
@@ -3211,6 +3330,7 @@ function bindEvents() {
   el.teacherReviewRows.addEventListener("click", (event) => { const button = event.target.closest("[data-review-answer]"); if (button && !button.disabled) selectReviewAnswer(button.dataset.reviewAnswer); });
   el.teacherReviewForm.addEventListener("submit", submitTeacherReview);
   el.reviewAcceptAiButton.addEventListener("click", acceptAiReview);
+  el.reviewRunAiButton.addEventListener("click", () => { const item = reviewItem(); if (item) void loadStrongReview(item); });
   el.teacherReviewForm.addEventListener("input", () => { rememberReviewDraft(); teacherFeedback(el.reviewFormFeedback, ""); });
   el.reviewReportButton.addEventListener("click", () => { const item = reviewItem(); if (item) showTeacherResult(item.session_id); });
   el.reviewReturnReportButton.addEventListener("click", () => { if (state.lastReviewedSessionId) showTeacherResult(state.lastReviewedSessionId); });

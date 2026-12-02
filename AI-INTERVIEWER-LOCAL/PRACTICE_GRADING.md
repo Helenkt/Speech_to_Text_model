@@ -1,5 +1,8 @@
 # Điểm luyện tập theo từng phần
 
+Thiết kế lớp tính điểm dùng chung và sơ đồ xử lý nằm trong
+[Lớp chấm điểm Project 1](docs/GRADING_LAYER.md).
+
 ## Luồng xử lý
 
 1. Bắt đầu phiên và dùng bộ câu hỏi/độ khó đã chuẩn bị.
@@ -9,9 +12,9 @@
 5. Kết thúc → backend chấm từng câu bằng pipeline hiện có → báo cáo từng tiêu chí,
    từng câu, từng môn, từng nhóm năng lực và cả phiên.
 
-Luyện tập do AI chấm, không chuyển sang hàng chờ giảng viên. Nếu AI vẫn chưa đủ
-cơ sở kết luận, giữ kết quả chưa chốt thay vì bịa điểm. Interview kiểm tra thật vẫn
-giữ quy trình giảng viên và lịch sử quyết định hiện có.
+Luyện tập do AI chấm. Với bản chép dùng được và đã xử lý đủ rubric, giao diện
+hiển thị điểm cụ thể theo các ý có căn cứ. Điểm được ghi tạm tính khi còn ý chưa rõ,
+kèm trọng số và khoảng điểm. Lỗi xử lý hoặc bản ghi không đủ dùng vẫn báo đúng nguyên nhân.
 
 ## API và thang điểm
 
@@ -23,8 +26,8 @@ Chỉ báo cáo luyện tập có thêm:
 - `summary.practice_grading.subjects`: điểm theo môn.
 - `summary.practice_grading.competencies`: điểm nhóm năng lực trong từng môn.
 
-Frontend hiển thị một điểm chính `/10` cùng số câu đã xác minh. Khi còn câu chưa
-chốt thì không trình bày trung bình của phần đã chấm thành điểm toàn phiên.
+Frontend hiển thị điểm `/10` cùng số câu đã xác minh. Khi đủ kết quả để tính tạm
+cho mọi câu, điểm tạm toàn phiên là trung bình điểm các câu trên đầy đủ trọng số.
 Phần “Điểm theo môn và năng lực” lấy trực tiếp điểm môn và năng lực từ
 `summary.practice_grading`, thang 10. Trong chi tiết từng câu, giao diện lấy
 `evaluation.score_breakdown` để hiện điểm tối đa theo trọng số, điểm đã xác minh

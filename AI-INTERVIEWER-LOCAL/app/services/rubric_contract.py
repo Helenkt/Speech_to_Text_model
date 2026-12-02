@@ -40,8 +40,8 @@ def validate_rubric_points(points: Any, weights: Any = None) -> None:
         weights = {}
     if not isinstance(weights, dict) or (weights and set(weights) != set(points)):
         raise ValueError("Trọng số phải khớp đầy đủ với các tiêu chí")
-    if any(isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w)
-           or not 0 < w <= 100 for w in weights.values()):
+    if any(isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 < w <= 100
+           for w in weights.values()):
         raise ValueError("Trọng số phải là số hữu hạn lớn hơn 0 và không quá 100")
 
 
@@ -70,15 +70,19 @@ def rubric_hash(question: dict[str, Any]) -> str:
 
 
 def question_fingerprint(question: dict[str, Any]) -> str:
-    return digest({key: question.get(key) for key in (
+    source = {key: question.get(key) for key in (
         "uid", "language", "subject", "question", "reference_answer", "key_points", "source_name",
-    )})
+    )}
+    if question.get("key_point_weights"):
+        source["key_point_weights"] = question["key_point_weights"]
+    return digest(source)
 
 
 def rubric_draft(question: dict[str, Any]) -> dict[str, Any]:
     criteria = []
+    weights = question.get("key_point_weights") or {}
     for index, point in enumerate(question["key_points"], 1):
-        criteria.append({"id": f"c{index}", "claim": point, "weight": 1.0,
+        criteria.append({"id": f"c{index}", "claim": point, "weight": weights.get(point, 1.0),
                          "credit_policy": "binary", "source_field": "key_points",
                          "source_quote": point})
     return {"schema_version": VERSION, "question_fingerprint": question_fingerprint(question),

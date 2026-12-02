@@ -14,7 +14,7 @@ from app.services.evaluator import evaluate_answer
 from app.services.rubric_contract import attach_published_contract, digest, question_fingerprint, validate_rubric_points
 from app.services.practice_rubric import prepare_practice_rubric
 from app.services.assessment_feedback import verified_assessment_evidence
-from app.services.teacher_review import review_readiness
+from app.services.teacher_review import original_review_breakdown, review_input_digest, review_readiness
 from app.services.grade_state import effective_grade
 from app.services.practice_grading import practice_summary, question_breakdown, validate_ai_grade, valid_score
 from app.services.learning_feedback import question_feedback, session_feedback
@@ -26,6 +26,7 @@ from app.services.transcription_store import (
     verified_voice_answer,
     transcript_sha256,
     require_no_pending_recording,
+    recording_recovery,
 )
 
 
@@ -103,6 +104,8 @@ def _row_to_question(row: sqlite3.Row) -> dict[str, Any]:
         "source_name": row["source_name"],
         "verification_status": row["verification_status"],
     }
+    if row["key_point_weights_json"]:
+        question["key_point_weights"] = json.loads(row["key_point_weights_json"])
     question["learning_source_sha256"] = _practice_source_hash(question)
     question["learning_source_version"] = PRACTICE_SOURCE_VERSION
     return question
@@ -195,6 +198,27 @@ def _select_question(
     return _gradable_question(attach_published_contract(connection, _row_to_question(row))) if row else None
 
 
+def _practice_reserves(connection: sqlite3.Connection, plan: list[dict]) -> dict[str, dict]:
+    reserves = {}
+    used = [item["uid"] for item in plan]
+    for question in plan:
+        row = connection.execute(
+            f"""SELECT * FROM questions
+                WHERE active=1 AND bank_scope='learning' AND language=? AND subject=?
+                  AND difficulty_rank=? AND competency=? AND (concept=? OR topic=?)
+                  AND uid NOT IN ({','.join('?' for _ in used)})
+                ORDER BY (concept=?) DESC, (topic=?) DESC, uid LIMIT 1""",
+            (question["language"], question["subject"], question["difficulty_rank"],
+             question["competency"], question["concept"], question["topic"], *used,
+             question["concept"], question["topic"]),
+        ).fetchone()
+        if row:
+            reserve = _gradable_question(attach_published_contract(connection, _row_to_question(row)))
+            reserves[question["uid"]] = prepare_practice_rubric(reserve)
+            used.append(reserve["uid"])
+    return reserves
+
+
 def start_interview(
     settings: Settings,
     *,
@@ -216,7 +240,8 @@ def start_interview(
     subject = subject.strip() if subject else None
     target_rank = DIFFICULTY_RANK[starting_difficulty]
     session_id = str(uuid.uuid4())
-    deferred = settings.defer_grading_until_finish or practice_question_uids is not None
+    deferred = (settings.defer_grading_until_finish or practice_question_uids is not None
+                or (interview_mode == "real" and settings.review_auto_enabled))
 
     with database(settings.database_path) as connection:
         selected = []
@@ -265,6 +290,7 @@ def start_interview(
                 first_question = plan[0]
             else:
                 first_question = prepare_practice_rubric(first_question)
+        reserves = _practice_reserves(connection, plan) if plan and interview_mode == "practice" else {}
 
         connection.execute(
             """
@@ -272,8 +298,9 @@ def start_interview(
                 session_id, user_id, candidate_name, interview_mode, exam_round_id,
                 answer_mode, language, subject, requested_count,
                 current_question_uid, current_question_json, current_difficulty_rank,
-                evaluator_requested, status, created_at, grading_strategy, starting_difficulty_rank, question_plan_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                evaluator_requested, status, created_at, grading_strategy, starting_difficulty_rank,
+                question_plan_json, practice_reserves_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -293,6 +320,7 @@ def start_interview(
                 "end_of_session" if deferred else "per_answer",
                 target_rank,
                 json.dumps(plan, ensure_ascii=False) if plan else None,
+                json.dumps(reserves, ensure_ascii=False) if reserves else None,
             ),
         )
 
@@ -358,9 +386,24 @@ def pending_session_evaluation() -> dict[str, Any]:
     }
 
 
+def unscored_recording_evaluation(question: dict, *, for_exam: bool) -> dict:
+    feedback = ("Bản ghi cần được chấm lại từ voice." if for_exam else
+                "Không đủ bằng chứng từ bản ghi sau các lượt thử. Câu này chưa có điểm.")
+    return {**pending_session_evaluation(), "verdict": "Chưa có điểm",
+            "feedback": feedback, "evaluator": "voice-recovery",
+            "grading_deferred": False, "review_required": for_exam,
+            "rubric_version": question.get("rubric_version", "key-points-v2"),
+            "point_assessments": [
+                {"point": point, "status": "unresolved", "needs_review": True,
+                 "reason": feedback, "review_reason": "audio_unverified", "evidence_quote": ""}
+                for point in question["key_points"]
+            ]}
+
+
 def apply_voice_assurance(settings, evaluation, question, voice_quality, interview_mode):
     from app.services.assessment_feedback import assessment_feedback, voice_requires_review
     from app.services.voice_evidence import project_voice_assessments
+    from app.services.rubric_scoring import RubricScorer
     if not valid_score(evaluation.get("score")):
         raise ValueError("AI score must be a finite number from 0 to 100, not a boolean")
     evaluation['point_assessments'] = project_voice_assessments(voice_quality, evaluation.get('point_assessments') or [])
@@ -379,6 +422,8 @@ def apply_voice_assurance(settings, evaluation, question, voice_quality, intervi
     else:
         validate_ai_grade(question, evaluation)
     evaluation.update(assessment_feedback(evaluation, voice_quality, interview_mode=interview_mode))
+    evaluation["scoring_decision"] = RubricScorer(question).score(
+        evaluation["point_assessments"], blocked_audio=evaluation["recognition_status"] == "needs_review")
     return evaluation
 
 
@@ -445,6 +490,10 @@ async def submit_answer(
                 )
                 resolved_answer = verified["text"]
                 voice_quality = verified["metadata"]
+                recovery = recording_recovery(voice_quality, recording_allowed=exam_is_open(connection, session),
+                    attempt_number=verified["attempt_number"], interview_mode=session["interview_mode"])
+                if recovery["action"] == "retake":
+                    raise TranscriptionError(f"{recovery['reason']} Hãy ghi âm lại câu này.")
                 if expected_preview_sha256 is not None and transcript_sha256(resolved_answer) != expected_preview_sha256:
                     raise TranscriptionError("Transcript đã thay đổi; hãy xem lại bản ghi trước khi xác nhận")
                 if (expected_preview_sha256 is not None or session["grading_strategy"] == "end_of_session") and not audio_exists(
@@ -482,6 +531,7 @@ async def submit_answer(
             raise InterviewError(str(exc)) from exc
 
         sequence_number = int(session["answered_count"]) + 1
+        action = "confirm"
         if session["answer_mode"] == "voice":
             try:
                 require_no_pending_recording(connection, session)
@@ -489,8 +539,43 @@ async def submit_answer(
                     session_id=session_id, user_id=user_id, question_uid=expected_question_uid)
                 if latest["text"] != resolved_answer:
                     raise TranscriptionError("Transcript đã thay đổi; cần xác nhận lại bản đang xem")
+                recovery = recording_recovery(latest["metadata"], recording_allowed=exam_is_open(connection, session),
+                    attempt_number=latest["attempt_number"], interview_mode=session["interview_mode"])
+                action = recovery["action"]
+                if action == "retake":
+                    raise TranscriptionError(f"{recovery['reason']} Hãy ghi âm lại câu này.")
             except TranscriptionError as exc:
                 raise InterviewError(str(exc)) from exc
+            if action == "replace_question":
+                reserves = json.loads(session["practice_reserves_json"] or "{}")
+                reserve = reserves.pop(expected_question_uid, None)
+                plan = json.loads(session["question_plan_json"] or "[]")
+                slot = sequence_number - 1
+                if session["interview_mode"] != "practice" or not reserve or slot >= len(plan) or plan[slot]["uid"] != expected_question_uid:
+                    raise InterviewError("Câu dự phòng không còn hợp lệ.")
+                reserve["replaces_question_uid"] = expected_question_uid
+                plan[slot] = reserve
+                connection.execute("""UPDATE interview_sessions SET current_question_uid=?,current_question_json=?,
+                    current_difficulty_rank=?,question_plan_json=?,practice_reserves_json=? WHERE session_id=?""",
+                    (reserve["uid"], json.dumps(reserve, ensure_ascii=False), reserve["difficulty_rank"],
+                     json.dumps(plan, ensure_ascii=False), json.dumps(reserves, ensure_ascii=False), session_id))
+                connection.execute("UPDATE speech_transcriptions SET accepted=0 WHERE transcription_id=?", (transcription_id,))
+                response = {"session_id": session_id, "answered_count": slot, "requested_count": session["requested_count"],
+                            "completed": False, "question_replaced": True, "answer_confirmed": False,
+                            "next_question": public_question(reserve), "grading_strategy": session["grading_strategy"],
+                            "confirmation": {"transcription_id": transcription_id,
+                                             "preview_sha256": transcript_sha256(resolved_answer)}}
+                connection.execute("INSERT INTO submission_receipts (session_id,user_id,request_key,response_json) VALUES (?,?,?,?)",
+                                   (session_id, user_id, transcription_id, json.dumps(response, ensure_ascii=False)))
+                return response
+            if action == "continue_unscored":
+                evaluation = unscored_recording_evaluation(current_question, for_exam=False)
+            elif action == "submit_for_review":
+                evaluation = unscored_recording_evaluation(current_question, for_exam=True)
+                if latest["metadata"].get("recording_recovery") != recovery:
+                    connection.execute("UPDATE speech_transcriptions SET metadata_json=? WHERE transcription_id=?",
+                                       (json.dumps({**latest["metadata"], "recording_recovery": recovery}, ensure_ascii=False),
+                                        transcription_id))
         connection.execute(
             """
             INSERT INTO interview_answers (
@@ -528,7 +613,7 @@ async def submit_answer(
                 ),
                 _now(),
                 int(bool(evaluation.get("score_provisional"))),
-                int(deferred),
+                int(deferred and action != "continue_unscored"),
             ),
         )
 
@@ -623,6 +708,7 @@ async def submit_answer(
             "next_question": public_question(next_question),
             "grading_strategy": session["grading_strategy"],
             "grading_pending": deferred,
+            "recording_action": action,
             "answer_confirmed": True,
             "confirmation": {"transcription_id": transcription_id,
                              "preview_sha256": transcript_sha256(resolved_answer),
@@ -709,8 +795,12 @@ def interview_report(settings: Settings, session_id: str) -> dict[str, Any]:
         if not isinstance(review_evaluation, dict):
             review_evaluation = {}
         readiness = review_readiness(settings, question=question, score=row["review_ai_score"],
+            input_digest=review_input_digest(question, row["answer_text"], row["transcription_id"]) if session["interview_mode"] == "real" else "",
             evaluation_json=row["review_ai_evaluation_json"], metadata_json=row["review_metadata_json"],
-            ai_at=row["review_ai_at"], processed_at=row["review_processed_at"], interview_mode=session["interview_mode"])
+            ai_at=row["review_ai_at"], processed_at=row["review_processed_at"], interview_mode=session["interview_mode"],
+            audio_recovery=row["evaluator"] == "voice-recovery", grading_pending=bool(row["grading_pending"]),
+            review_error=row["auto_review_error"],
+            original_breakdown=original_review_breakdown(row) if session["interview_mode"] == "real" else None)
         provisional = provisional or (readiness["strong_review_ready"] and readiness["score_provisional"])
         if row["reviewed_at"] is not None:
             provisional = False
@@ -745,6 +835,8 @@ def interview_report(settings: Settings, session_id: str) -> dict[str, Any]:
                 "evaluation": {
                     **({"score_breakdown": grade["score_breakdown"]} if "score_breakdown" in grade else {}),
                     "grading_pending": bool(row["grading_pending"]),
+                    "initial_score_available": bool(row["auto_review_pending"] and not row["base_retry_pending"]
+                                                    and row["evaluator"] != "voice-recovery"),
                     "score": score,
                     "ai_score": ai_score,
                     "review_ai_score": row["review_ai_score"],

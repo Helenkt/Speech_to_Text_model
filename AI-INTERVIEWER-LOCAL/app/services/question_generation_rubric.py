@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable
@@ -125,10 +126,16 @@ def _similarity(left: str, right: str) -> float:
     return SequenceMatcher(None, _normalized_text(left), _normalized_text(right)).ratio()
 
 
+def _question_core(text: str) -> str:
+    expanded_abbreviation = r"\s*\((?:[A-Za-z][A-Za-z -]{1,70}\s*[-–—]\s*)?[A-Z][A-Z0-9]{1,7}\)"
+    return _normalized_text(re.sub(expanded_abbreviation, "", text))
+
+
 def validate_generated_question(
     candidate: dict[str, Any],
     *,
     existing_questions: Iterable[str] = (),
+    existing_question_records: Iterable[dict[str, Any]] = (),
     approved_source_ids: set[str] | None = None,
     approved_sources: dict[str, dict[str, Any]] | None = None,
     rubric: dict[str, Any] | None = None,
@@ -232,10 +239,22 @@ def validate_generated_question(
         failures.append("G5_NO_LEAKAGE: câu hỏi chứa nguyên đáp án tham chiếu")
 
     duplicate_threshold = float(config["generation_policy"]["duplicate_similarity_threshold"])
-    max_similarity = max(
-        (_similarity(question, existing) for existing in existing_questions),
-        default=0.0,
-    )
+    question_core = _question_core(question)
+    max_similarity = 0.0
+    for existing in existing_questions:
+        if question_core and question_core == _question_core(existing):
+            max_similarity = 1.0
+            break
+        max_similarity = max(max_similarity, _similarity(question, existing))
+    normalized_reference = _normalized_text(reference)
+    candidate_points = {_normalized_text(p) for p in (candidate.get("key_points") or [])
+                        if isinstance(p, str)} if isinstance(candidate.get("key_points"), list) else set()
+    for existing in existing_question_records:
+        existing_points = {_normalized_text(p) for p in (existing.get("key_points") or [])}
+        if (normalized_reference and normalized_reference == _normalized_text(existing.get("reference_answer"))
+                and candidate_points and candidate_points == existing_points):
+            max_similarity = 1.0
+            break
     if max_similarity >= duplicate_threshold:
         failures.append(
             f"G6_UNIQUENESS: độ tương đồng {max_similarity:.2f} vượt ngưỡng {duplicate_threshold:.2f}"

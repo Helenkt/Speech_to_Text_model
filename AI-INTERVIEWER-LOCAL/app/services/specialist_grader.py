@@ -106,8 +106,7 @@ class SpecialistGrader:
         assessments, pending = [], []
         for point in points:
             fact = None if complex_scope else check_rubric_point(question, answer, point)
-            status = {"supported": "met", "contradicted": "contradicted", "missing": "missing"}.get(
-                fact.status if fact else "unknown", "unresolved")
+            status = (fact.grading_status if fact else None) or "unresolved"
             item = {"point": point, "weight": float(weights[point]), "status": status,
                     "suggested_status": status, "needs_review": status == "unresolved",
                     "source": "closed_rule" if status != "unresolved" else "nli_candidate",

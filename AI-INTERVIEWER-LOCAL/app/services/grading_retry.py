@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 
 from app.database import database
 from app.services.assessment_feedback import assessment_feedback, voice_requires_review, has_technical_grading_failure
-from app.services.evaluator import evaluate_answer
+from app.services.evaluator import _compose_result, evaluate_answer
 from app.services.practice_grading import validate_ai_grade, valid_score
+from app.services.rubric_scoring import RubricScorer, rubric_subset
 
 
 async def retry_practice_grade(settings, session_id, transcription_id, user_id, *, ensure_model=None, inference_runner=None):
@@ -34,11 +35,24 @@ async def retry_practice_grade(settings, session_id, transcription_id, user_id, 
         connection.execute("UPDATE interview_answers SET grading_retry_count=grading_retry_count+1, grading_retry_at=? WHERE answer_id=?",
                            (now, row["answer_id"]))
     question = json.loads(row["question_json"])
-    evaluation = await evaluate_answer(settings, question, row["answer_text"],
+    scorer = RubricScorer(question)
+    previous_items = scorer.ordered_assessments(assessments)
+    breakdown = scorer.score(previous_items)
+    pending = [item["point"] for item in breakdown["criteria"] if item["needs_verification"]]
+    retry_subset = 0 < len(pending) < len(question["key_points"])
+    asked = rubric_subset(question, pending) if retry_subset else question
+    evaluation = await evaluate_answer(settings, asked, row["answer_text"],
         **({"ensure_model": ensure_model} if ensure_model else {}),
         **({"inference_runner": inference_runner} if inference_runner else {}))
     if not valid_score(evaluation.get("score")):
         raise ValueError("AI score must be a finite number from 0 to 100, not a boolean")
+    if retry_subset:
+        if {item.get("point") for item in evaluation["point_assessments"]} != set(pending):
+            raise ValueError("Kết quả thử lại chưa khớp các tiêu chí đang chờ")
+        retained = [item for item in previous_items if item["point"] not in pending]
+        evaluation.update(_compose_result(question, retained + evaluation["point_assessments"],
+                          evaluator=evaluation["evaluator"], confidence=evaluation["confidence"]))
+        evaluation["retried_points"] = pending
     voice = json.loads(row["metadata_json"] or "{}")
     if voice_requires_review(voice):
         evaluation.update(score_provisional=True, review_required=True)

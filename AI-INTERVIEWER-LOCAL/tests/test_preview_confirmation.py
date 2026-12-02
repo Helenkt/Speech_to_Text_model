@@ -2,17 +2,21 @@ import asyncio
 import json
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app import main
 from app.database import database
 from app.services import evaluator, session_grading
-from app.services.interview_engine import InterviewError, submit_answer
+from app.services.exam_service import create_exam_round
+from app.services.interview_engine import InterviewError, start_interview, submit_answer
 from app.services.question_importer import import_question_bank
 from app.services.transcription_store import (
     draft_transcription, save_microphone_check, save_transcription, transcript_sha256,
 )
+from app.services.teacher_review import list_review_queue, review_answer
 from test_low_memory_sessions import prepare, answer_current
 
 
@@ -41,7 +45,7 @@ def preview_session(client, login_candidate, test_settings, monkeypatch):
                 "metrics": {"confidence": .98, "word_count": 8, "uncertain_word_ratio": 0,
                             "speech_duration_seconds": 3, "average_no_speech_probability": .01}}
     async def correct(settings, raw, **kwargs):
-        assert kwargs["allow_llm"] is True
+        assert kwargs["allow_llm"] is False
         correction_calls.append(raw)
         return {"raw_text": raw, "corrected_text": corrected[raw], "correction_applied": corrected[raw] != raw,
                 "correction_engine": "test-preview", "corrections": [], "rejected_corrections": []}
@@ -54,8 +58,11 @@ def preview_session(client, login_candidate, test_settings, monkeypatch):
     return {"sid": sid, "corrections": correction_calls, "grades": grading_calls, "transcribe": transcribe}
 
 
-def preview(client, sid, content=b"first"):
-    response = client.post("/api/speech/transcribe", data={"session_id": sid},
+def preview(client, sid, content=b"first", *, request_key=None):
+    data = {"session_id": sid}
+    if request_key:
+        data["request_key"] = request_key
+    response = client.post("/api/speech/transcribe", data=data,
                            files={"file": ("answer.webm", content, "audio/webm")})
     assert response.status_code == 200, response.text
     result = response.json()
@@ -68,6 +75,186 @@ def preview(client, sid, content=b"first"):
 def confirm(client, sid, draft, **extra):
     return client.post(f"/api/interviews/{sid}/transcriptions/{draft['transcription_id']}/confirm",
                        json={"preview_sha256": draft["preview_sha256"], **extra})
+
+
+def recovery_stt(text, *, uncertain=False):
+    return {"text": text, "model": "test-whisper", "runtime": "cpu/int8",
+            "uncertain_spans": ["FIFO"] if uncertain else [],
+            "metrics": {"confidence": .98, "word_count": 8, "speech_duration_seconds": 3,
+                        "average_no_speech_probability": .01, "uncertain_word_ratio": .25 if uncertain else 0}}
+
+
+def identity_correction(text):
+    return {"raw_text": text, "corrected_text": text, "correction_applied": False,
+            "corrections": [], "rejected_corrections": []}
+
+
+def wait_for_grade(client, sid):
+    for _ in range(150):
+        state = client.get(f"/api/interviews/{sid}/grading").json()
+        if state["report_ready"] or state["state"] == "failed":
+            assert state["report_ready"], state
+            return
+        time.sleep(.02)
+    pytest.fail("The confirmed session did not finish grading")
+
+
+def recovery_session(settings, candidate_id, *, with_reserve=False, exam=False):
+    settings.defer_grading_until_finish = True
+    points = ["A queue uses FIFO", "A queue inserts at the tail"]
+    question = {"id": "recovery-queue", "language": "en", "subject": "DSA101", "difficulty": "Easy",
+                "competency": "Queue operations", "topic": "Queue", "concept": "FIFO",
+                "question": "Explain a queue.", "reference_answer": ". ".join(points),
+                "key_points": points, "key_point_weights": dict(zip(points, [7, 3]))}
+    bank = [question]
+    if with_reserve:
+        bank.append({**question, "id": "recovery-queue-reserve", "question": "Explain the insertion and removal order."})
+    import_question_bank(settings.database_path, json.dumps(bank).encode(), filename="recovery.json")
+    if exam:
+        now = datetime.now(timezone.utc)
+        with database(settings.database_path) as connection:
+            teacher_id = connection.execute("SELECT user_id FROM users WHERE role='teacher'").fetchone()[0]
+        exam_id = create_exam_round(settings.database_path, created_by=teacher_id, title="Recovery exam",
+            exam_code="RECORDING", language="en", subject="DSA101", question_count=1,
+            starting_difficulty="Easy", answer_mode="voice", starts_at=now - timedelta(minutes=1),
+            ends_at=now + timedelta(minutes=10))["exam_round_id"]
+        options = {"interview_mode": "real", "exam_round_id": exam_id}
+    else:
+        options = {"practice_question_uids": ["en:recovery-queue"]}
+    session = start_interview(settings, user_id=candidate_id, candidate_name="Candidate", language="en",
+        subject="DSA101", question_count=1, starting_difficulty="Easy", **options)
+    sid = session["session_id"]
+    save_microphone_check(settings.database_path, session_id=sid, user_id=candidate_id, result={"ready": True})
+    return sid
+
+
+def test_retake_limit_replays_requests_and_uses_the_last_saved_recording(
+        client, login_candidate, test_settings, monkeypatch):
+    sid = recovery_session(test_settings, login_candidate["user_id"], with_reserve=True)
+    last_attempts = []
+    def transcribe(_, content, **kwargs):
+        if kwargs.get("last_attempt"):
+            last_attempts.append(content)
+        return recovery_stt("A queue inserts at the tail." if content == b"clear" else "A queue uses FIFO.",
+                            uncertain=content != b"clear")
+    async def correct(_, text, **kwargs):
+        return identity_correction(text)
+    async def grade(_, question, text, **kwargs):
+        assert question["id"] == "recovery-queue" and text == "A queue inserts at the tail."
+        statuses = ["missing", "met"]
+        return evaluator._compose_result(question, [{"point": point, "status": status}
+            for point, status in zip(question["key_points"], statuses, strict=True)], evaluator="test-grade")
+    monkeypatch.setattr(main, "correct_transcript", correct)
+    monkeypatch.setattr(main, "transcribe_bytes", transcribe)
+    monkeypatch.setattr(session_grading, "evaluate_answer", grade)
+
+    key = str(uuid.uuid4())
+    first = preview(client, sid, b"noisy-1", request_key=key)
+    assert first["attempt"]["retakes_used"] == 0
+    assert first["attempt"]["recovery"]["retakes_remaining"] == 5
+    assert not client.get(f"/api/interviews/{sid}/draft").json()["can_confirm"]
+    assert confirm(client, sid, first).status_code == 409
+    assert client.post(f"/api/interviews/{sid}/answer", json={
+        "answer": first["text"], "transcription_id": first["transcription_id"]}).status_code == 409
+    duplicate = preview(client, sid, b"noisy-1", request_key=key)
+    assert duplicate["transcription_id"] == first["transcription_id"]
+    assert duplicate["attempt"]["retakes_used"] == 0
+    for count in range(1, 5):
+        draft = preview(client, sid, f"noisy-{count + 1}".encode())
+        assert draft["attempt"]["retakes_used"] == count
+    last = preview(client, sid, b"clear")
+    assert last_attempts == [b"clear"]
+    assert last["attempt"]["retakes_used"] == last["attempt"]["retakes_limit"] == 5
+    assert last["attempt"]["recovery"]["action"] == "confirm"
+    assert not last["attempt"]["can_retry"]
+    restored = client.get(f"/api/interviews/{sid}/draft").json()
+    assert restored["can_confirm"] and not restored["can_record"] and restored["retakes_remaining"] == 0
+    extra = client.post("/api/speech/transcribe", data={"session_id": sid},
+                        files={"file": ("answer.webm", b"too many", "audio/webm")})
+    assert extra.status_code == 409
+    assert confirm(client, sid, draft).status_code == 409
+    response = confirm(client, sid, last)
+    assert response.status_code == 200, response.text
+    assert response.json()["completed"]
+    assert confirm(client, sid, last).json() == response.json()
+    assert client.get(f"/api/interviews/{sid}/draft").json()["draft"] is None
+    wait_for_grade(client, sid)
+    report = client.get(f"/api/interviews/{sid}/report").json()
+    assert report["answers"][0]["evaluation"]["score_breakdown"]["score"] == 3
+    assert report["summary"]["practice_grading"]["session"]["score"] == 3
+
+
+def test_no_reserve_reports_scored_answers_separately_from_an_inaudible_answer(
+        client, preview_session, monkeypatch):
+    sid = preview_session["sid"]
+    first = preview(client, sid)
+    assert confirm(client, sid, first).status_code == 200
+    monkeypatch.setattr(main, "transcribe_bytes", lambda *_args, **_kwargs: recovery_stt(""))
+    for attempt in range(6):
+        last = preview(client, sid, f"silence{attempt}".encode())
+    assert last["attempt"]["recovery"]["action"] == "continue_unscored"
+    assert confirm(client, sid, last).json()["completed"]
+    wait_for_grade(client, sid)
+    report = client.get(f"/api/interviews/{sid}/report").json()
+    grade = report["summary"]["practice_grading"]["session"]
+    assert (grade["scored_only_average"], grade["scored_question_count"], grade["unscored_question_count"]) == (10, 1, 1)
+    assert grade["score"] is None
+    assert report["answers"][1]["evaluation"]["final_score"] is None
+    assert [text for _, text in preview_session["grades"]] == [first["text"]]
+
+
+@pytest.mark.parametrize("outcome,closed_early", [
+    ("pass", False), ("below", False), ("uncertain", False), ("fallback", False), ("no_text", True),
+])
+def test_exam_voice_recovery_runs_strong_model_after_finish_and_preserves_teacher_choice(
+        client, login_candidate, test_settings, monkeypatch, outcome, closed_early):
+    sid = recovery_session(test_settings, login_candidate["user_id"], exam=True)
+    calls = []
+    monkeypatch.setattr(main, "transcribe_bytes", lambda *_args, **_kwargs: recovery_stt("FIFO unclear", uncertain=True))
+    def strong(_settings, content, **kwargs):
+        calls.append(content)
+        return {**recovery_stt("" if outcome == "no_text" else "A queue uses FIFO.",
+                               uncertain=outcome == "uncertain"), "model": "small" if outcome == "fallback" else "large-v3"}
+    async def correct(_, text, **kwargs):
+        return identity_correction(text)
+    async def grade(_, question, text, **kwargs):
+        assert text == "A queue uses FIFO."
+        statuses = ["contradicted", "met"] if outcome == "below" else ["met", "met"]
+        return evaluator._compose_result(question, [{"point": point, "status": status}
+            for point, status in zip(question["key_points"], statuses, strict=True)], evaluator="test-strong")
+    monkeypatch.setattr(main, "transcribe_review_audio", strong)
+    monkeypatch.setattr(main, "correct_transcript", correct)
+    monkeypatch.setattr(main, "evaluate_answer", grade)
+    monkeypatch.setattr(session_grading, "evaluate_answer", lambda *_args, **_kwargs: pytest.fail("Unclear preview graded"))
+    recordings = [b"exam1"] if closed_early else [f"exam{i}".encode() for i in range(1, 7)]
+    for audio in recordings:
+        last = preview(client, sid, audio)
+    if closed_early:
+        assert last["attempt"]["recovery"]["action"] == "retake"
+        with database(test_settings.database_path) as connection:
+            connection.execute("UPDATE exam_rounds SET status='closed'")
+        assert client.get(f"/api/interviews/{sid}/draft").json()["draft"]["recording_recovery"]["action"] == "submit_for_review"
+    else:
+        assert last["attempt"]["recovery"]["action"] == "submit_for_review"
+    assert calls == []
+    response = confirm(client, sid, last)
+    assert response.status_code == 200 and response.json()["completed"], response.text
+    wait_for_grade(client, sid)
+    assert calls == [recordings[-1]]
+    row, = list_review_queue(test_settings)
+    assert row["original_transcript"] == "FIFO unclear"
+    assert row["original_ai_score"] is None and row["final_score"] is None
+    assert row["can_accept_ai"] is (outcome == "pass")
+    assert row["manual_review_required"] is (outcome != "pass")
+    assert bool(row["auto_review_error"]) is (outcome in {"no_text", "fallback"})
+    assert row["review_ai_score"] == {"pass": 100, "below": 30, "uncertain": 100,
+                                      "fallback": None, "no_text": None}[outcome]
+    if outcome == "pass":
+        with database(test_settings.database_path) as connection:
+            teacher_id = connection.execute("SELECT user_id FROM users WHERE role='teacher'").fetchone()[0]
+        review_answer(test_settings, answer_id=row["answer_id"], teacher_id=teacher_id,
+                      action="accept_ai", score=None, feedback="")
+        assert list_review_queue(test_settings)[0]["final_score"] == 100
 
 
 def test_preview_is_corrected_durable_but_not_an_answer(client, preview_session, test_settings):

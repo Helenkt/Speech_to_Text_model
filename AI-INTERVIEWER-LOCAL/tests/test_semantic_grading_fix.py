@@ -1,13 +1,13 @@
 """Backend contracts only; real-model observations live in the rehearsal reports."""
 import asyncio
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from app.services import evaluator
 from app.services.course_verifier import check_course_point
+from app.services.fact_guard import FactCheck
 from app.services.grading_semantics import requires_semantic_audit
 from app.services.llm_response import ModelResponseError, validate_point_decisions
 
@@ -17,12 +17,33 @@ QUESTION = {"question": "Explain both", "reference_answer": "; ".join(POINTS),
             "key_points": POINTS, "language": "en"}
 
 
+def test_blanket_missing_routes_a_possible_example_without_awarding_keyword_points(test_settings):
+    points = ["Máy chủ phản hồi yêu cầu sau khi xác thực", "Lần sau có thể dùng bộ nhớ đệm"]
+    question = {"key_points": points, "language": "vi"}
+    def verify(answer):
+        raw = evaluator._coerce_llm_result({"point_assessments": [{"point": p, "status": "missing"}
+            for p in points]}, question, "mock", answer)
+        return asyncio.run(evaluator._verify_llm_evidence(test_settings, question, raw, answer))
+    result = verify("Ví dụ máy chủ phản hồi khi yêu cầu đã qua kiểm tra. Em giải thích bằng ví dụ thực tế.")
+    assert result["point_assessments"][0]["review_reason"] == "possible_omission"
+    assert result["scoring_decision"]["score"] is None and result["score"] == 0
+    irrelevant = verify("Nếu trời nắng em sẽ đi dạo. Em thích nghe nhạc.")
+    assert irrelevant["scoring_decision"]["score"] == 0
+
+
 def test_low_self_confidence_does_not_discard_a_separately_evidenced_point():
     result = evaluator._coerce_llm_result({"confidence": 0, "point_assessments": [
         {"point": POINTS[0], "status": "met", "evidence_quote": "Actual equivalent explanation"},
         {"point": POINTS[1], "status": "missing"}]}, QUESTION, "test", "Actual equivalent explanation.")
     assert result["score"] == 50 and not result["score_provisional"]
     assert result["confidence_source"] == "uncalibrated_model_self_report"
+
+
+@pytest.mark.parametrize("answer", ["Em không biết ạ.", "Câu này em chưa biết cách trả lời."])
+def test_plain_abstention_gets_final_zero(test_settings, answer):
+    result = asyncio.run(evaluator.evaluate_answer(test_settings, {**QUESTION, "language": "vi"}, answer))
+    assert result["score"] == 0 and not result["score_provisional"]
+    assert [item["status"] for item in result["point_assessments"]] == ["missing", "missing"]
 
 
 @pytest.mark.parametrize("probabilities,blocked", [
@@ -57,6 +78,28 @@ def test_invalid_missing_label_is_isolated_not_silently_fixed_or_used_as_credit(
         validate_point_decisions(data, POINTS, statements)
 
 
+def test_cited_conflict_gets_zero_while_another_verified_idea_earns_credit(test_settings, tmp_path, monkeypatch):
+    test_settings.rubric_transformer_path = tmp_path
+    (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    positive, negative, other = "This refers to the current object", "This is shared by every object", "Parameters can shadow fields"
+    answer = f"{positive}. {negative}. {other}."
+    question = {**QUESTION, "key_point_weights": {POINTS[0]: 7, POINTS[1]: 3}}
+
+    def check(_, question, text):
+        label = {positive: "entailment", negative: "contradiction", other: "entailment"}.get(text, "neutral")
+        scores = dict.fromkeys(("entailment", "contradiction", "neutral"), .02)
+        scores[label] = .96
+        return {"acceptance_eligible": True, "point_assessments": [{"probabilities": scores, "truncated": False}]}
+
+    monkeypatch.setattr(evaluator, "evaluate_with_transformer", check)
+    result = evaluator._coerce_llm_result({"point_assessments": [
+        {"point": POINTS[0], "status": "contradicted", "evidence_quote": positive, "evidence_quotes": [positive, negative]},
+        {"point": POINTS[1], "status": "met", "evidence_quote": other}]}, question, "test", answer)
+    checked = asyncio.run(evaluator._verify_llm_evidence(test_settings, question, result, answer))
+    assert not checked["score_provisional"] and checked["score"] == 30
+    assert checked["point_assessments"][0]["evidence_verification"]["conflicting_assertions"]
+
+
 @pytest.mark.parametrize("ids", [["invented"], ["s1", "s1"], [["s1"]]])
 def test_local_recovery_never_accepts_invalid_evidence_ids(ids):
     with pytest.raises(ModelResponseError):
@@ -72,6 +115,9 @@ def test_local_protocol_repair_is_bounded_and_can_recover_missing_without_an_nli
         payload = json.loads(request.content)
         body = json.loads(payload["messages"][1]["content"])
         calls.append(body)
+        branches = payload["format"]["properties"]["point_assessments"]["items"]["anyOf"]
+        missing = next(branch for branch in branches if branch["properties"]["status"]["enum"] == ["missing"])
+        assert missing["properties"]["evidence_ids"]["maxItems"] == 0
         points = body["rubric_points"]
         if len(calls) == 1:
             items = [{"point": points[0], "status": "met", "evidence_ids": ["s1"]},
@@ -90,7 +136,7 @@ def test_local_protocol_repair_is_bounded_and_can_recover_missing_without_an_nli
 
 def test_failed_secondary_judge_cannot_publish_an_unverified_100_point_proposal(test_settings, monkeypatch):
     test_settings.evaluator_mode = "auto"
-    monkeypatch.setattr(evaluator, "check_rubric_point", lambda *_: SimpleNamespace(status="unknown"))
+    monkeypatch.setattr(evaluator, "check_rubric_point", lambda *_: FactCheck("unknown", 0))
     monkeypatch.setattr(evaluator, "evaluate_with_transformer", lambda *_args, **_kwargs: {
         "score": 100, "confidence": .8, "review_required": True, "evaluator": "test",
         "point_assessments": [{"point": p, "status": "met", "needs_review": True} for p in POINTS]})

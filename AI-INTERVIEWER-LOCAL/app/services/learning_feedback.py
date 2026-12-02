@@ -20,6 +20,7 @@ TEXT = {
         "audio": "Bản chép lời chưa đủ chắc chắn. Chưa dùng câu này để kết luận về kiến thức; bạn có thể ghi âm trong lượt luyện mới.",
         "audio_partial": "Một số đoạn chép lời cần xác minh. Các tiêu chí có bằng chứng rõ vẫn được ghi nhận; phần chưa rõ chưa được coi là sai.",
         "system": "Bộ chấm chưa hoàn tất xử lý bản trả lời đã lưu. Không cần ghi âm lại vì lỗi này.",
+        "confirmed": "Đã xác nhận {earned:g}/10 điểm. Phần còn cần xác minh có trọng số {remaining:g} điểm.",
         "invalid": "Điểm hoặc rubric cần được kiểm tra. Chưa dùng câu này để kết luận về kiến thức.",
         "unknown": "AI chưa đủ cơ sở xác minh một số ý. Đây chưa phải kết luận câu trả lời sai.",
         "legacy": "Bài có điểm tổng nhưng không có quyết định theo từng tiêu chí; chưa đủ dữ liệu để giải thích từng ý.",
@@ -28,6 +29,7 @@ TEXT = {
         "more": "Còn {count} tiêu chí trong phần chi tiết chấm điểm.",
     },
     "en": {
+        "confirmed": "{earned:g}/10 points confirmed. Criteria worth {remaining:g} points still need verification.",
         "met": "You correctly stated: {point}",
         "partial": "Your response only partly addresses this criterion: {point}",
         "missing": "Your response does not yet cover: {point}",
@@ -83,6 +85,9 @@ def question_feedback(question: dict, answer: str, evaluation: dict) -> dict:
             "max_points": criterion.get("max_points"),
             "source": {"question_id": question.get("id"), "source_name": question.get("source_name"),
                        "rubric_sha256": breakdown.get("rubric_sha256"), "quote": point}})
+        if (status == "unresolved" and not pending and not blocked and quotes
+                and assessment.get("review_reason") in {"evidence_disagreement", "semantic_disagreement", "possible_omission"}):
+            items[-1]["excerpt_to_verify"] = next((q for q in quotes if q and q in answer), None)
     notices = []
     if pending:
         notices.append({"category": "pending", "action": None, "message": text["pending"]})
@@ -100,6 +105,10 @@ def question_feedback(question: dict, answer: str, evaluation: dict) -> dict:
               or evaluation.get("score_provisional")) and not notices:
             notices.append({"category": "grading", "action": "practice_again", "message": text["unknown"]})
     messages = [notice["message"] for notice in notices]
+    if (not pending and not blocked and breakdown.get("resolved_criterion_count", 0) > 0
+            and breakdown.get("unresolved_criterion_count", 0) > 0):
+        lower, upper = breakdown["possible_score_interval"]
+        messages.insert(0, text["confirmed"].format(earned=lower, remaining=round(upper - lower, 2)))
     met = [item for item in items if item["status"] == "met"]
     improvements = sorted((item for item in items if item["status"] in PRIORITY),
                           key=lambda item: PRIORITY[item["status"]])

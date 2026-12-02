@@ -43,14 +43,16 @@ def load_rows(data_dir: Path) -> tuple[list[dict], list[dict]]:
                 raise ValueError(f"Empty answer or claim in {path.name}")
             key = (normalize(answer), normalize(claim))
             if key in seen:
-                if seen[key] != label:
-                    raise ValueError(f"Conflicting labels in {path.name}")
+                if seen[key] != (label, item.get("split")):
+                    raise ValueError(f"Conflicting labels or splits in {path.name}")
                 continue
-            seen[key] = label
+            seen[key] = (label, item.get("split"))
             rows.append({"question_id": str(item["question_id"]),
                 "question": str(item.get("question", "")),
                 "criterion": str(item.get("criterion", claim)),
                 "student_answer": answer, "reference_claim": claim, "label": label,
+                "language": str(item.get("language", "vi")),
+                "split": item.get("split"),
                 "source": path.name, "data_origin": item.get("data_origin", "unknown")})
     if not rows:
         raise ValueError("No labelled data found")
@@ -58,6 +60,15 @@ def load_rows(data_dir: Path) -> tuple[list[dict], list[dict]]:
 
 
 def split_rows(rows: list[dict], seed: int) -> dict[str, list[dict]]:
+    if any(row.get("split") is not None for row in rows):
+        partitions = {"train": [], "validation": [], "test": []}
+        for row in rows:
+            split = row.get("split")
+            if split not in partitions:
+                raise ValueError(f"Invalid or missing explicit split: {split}")
+            partitions[split].append(row)
+        return validate_splits(partitions)
+
     # Related answers and claims stay together even across question IDs.
     parent = {row["question_id"]: row["question_id"] for row in rows}
 
@@ -90,6 +101,10 @@ def split_rows(rows: list[dict], seed: int) -> dict[str, list[dict]]:
         for index, key in enumerate(keys):
             split = "test" if index < held_out else "validation" if index < held_out * 2 else "train"
             partitions[split].extend(groups[key])
+    return validate_splits(partitions)
+
+
+def validate_splits(partitions: dict[str, list[dict]]) -> dict[str, list[dict]]:
     for split, samples in partitions.items():
         if len(Counter(row["label"] for row in samples)) != 3:
             raise ValueError(f"{split} lacks a class")
@@ -191,6 +206,7 @@ def main() -> None:
     save_json(args.output_dir / "dataset" / "train_augmented.json", training)
     save_json(args.output_dir / "dataset_manifest.json", {"seed": args.seed, "sources": sources,
         "grouping": "question+duplicate_answer+duplicate_claim",
+        "explicit_splits": any(row["split"] is not None for row in rows),
         "splits": {name: {"rows": len(subset),
             "question_ids": sorted({row["question_id"] for row in subset}),
             "labels": dict(Counter(ID2LABEL[row["label"]] for row in subset))}
@@ -291,8 +307,8 @@ def main() -> None:
                 "trainable_parameters": sum(p.numel() for p in trainable),
                 "total_parameters": sum(p.numel() for p in model.parameters()),
                 "production_ready": False,
+                "training_languages": sorted({row["language"] for row in training}),
                 "limitations": ["Synthetic data only; no independently labelled real student test set.",
-                    "Vietnamese training only; English quality not validated.",
                     "Numeric reasoning remains delegated to FactGuard."]})
         else:
             stale_epochs += 1

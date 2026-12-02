@@ -838,6 +838,11 @@ def build_recording_report(
     }
 
 
+def _filler_only(text: str) -> bool:
+    words = re.findall(r"[^\W_]+", text.casefold())
+    return bool(words) and all(word in {"à", "ờ", "ừ", "ừm", "ờm", "uh", "um", "erm"} for word in words)
+
+
 def _segment_diagnostics(
     segments: list[Any], *, word_threshold: float = WORD_CONFIDENCE_THRESHOLD
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -863,10 +868,10 @@ def _segment_diagnostics(
                     "start": round(float(getattr(word, "start", 0.0)), 2),
                     "end": round(float(getattr(word, "end", 0.0)), 2),
                     "confidence": round(probability, 3),
-                    "uncertain": probability < word_threshold,
+                    "uncertain": probability < word_threshold and not _filler_only(token),
                 }
             )
-            if probability < word_threshold:
+            if words_detail[-1]["uncertain"]:
                 pending.append(token)
             elif pending:
                 uncertain_spans.append(" ".join(pending))
@@ -881,7 +886,7 @@ def _segment_diagnostics(
                 max(-5.0, min(0.0, float(getattr(segment, "avg_logprob", -0.2))))
             )
         )
-        if text and not word_items and segment_confidence < word_threshold:
+        if text and not word_items and segment_confidence < word_threshold and not _filler_only(text):
             uncertain_spans.append(text)
         details.append(
             {
@@ -912,6 +917,7 @@ def assess_transcription_quality(
     no_speech = float(metrics.get("average_no_speech_probability") or 0.0)
     compression = float(metrics.get("maximum_compression_ratio") or 0.0)
     duration = float(metrics.get("speech_duration_seconds") or 0.0)
+    repeated_phrase = _repeated_recognition_phrase(text)
 
     reasons: list[str] = []
     warnings: list[str] = list(result.get("quality_warnings") or [])
@@ -929,6 +935,8 @@ def assess_transcription_quality(
         warnings.append("Bản ghi có nhiều khoảng im lặng hoặc tiếng nền.")
     if "maximum_compression_ratio" in metrics and compression > 2.6:
         reasons.append("Kết quả có dấu hiệu lặp từ bất thường.")
+    elif repeated_phrase:
+        warnings.append("Bản chép lặp cùng một cụm dài nhiều lần; cần kiểm tra tiếng nền hoặc bản ghi.")
     if word_count >= 4 and uncertain_ratio > 0.45:
         warnings.append("Nhiều từ có độ tin cậy nhận dạng thấp; cần đối chiếu bản ghi.")
     noisy_environment = (
@@ -959,6 +967,7 @@ def assess_transcription_quality(
     metrics["ambient_noise_dbfs"] = ambient_noise_dbfs
     metrics["noisy_environment"] = noisy_environment
     metrics["quality_warning_count"] = len(warnings)
+    metrics["repeated_phrase"] = repeated_phrase
     metrics["quality_score"] = round(max(0.0, min(1.0, quality_score)), 3)
     metrics["quality_gate_version"] = "stt-quality-v3"
     return {
@@ -981,25 +990,36 @@ def transcript_assurance(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def selective_retry_windows(segments: list[Any]) -> list[tuple[int, int, float, float]]:
-    if len(segments) < 5:
+    if len(segments) < 2:
         return []
     details, _ = _segment_diagnostics(segments)
     bad = [i for i, item in enumerate(details) if item["confidence"] < 0.70
            or any(word["uncertain"] for word in item["words"])]
-    selected = {j for i in bad for j in range(max(0, i - 1), min(len(segments), i + 2))}
-    if not selected:
+    if not bad:
         return []
-    groups: list[list[int]] = []
-    for index in sorted(selected):
-        if not groups or index != groups[-1][-1] + 1:
-            groups.append([])
-        groups[-1].append(index)
-    windows = [(g[0], g[-1], float(segments[g[0]].start), float(segments[g[-1]].end)) for g in groups]
     duration = float(segments[-1].end) - float(segments[0].start)
-    # Broad uncertainty still needs a full accurate pass. Do not cut away context for speed.
-    if len(windows) > 2 or sum(end - start for _, _, start, end in windows) > 0.60 * duration:
+
+    def windows_for(indices):
+        windows = []
+        for index in sorted(indices):
+            if windows and index == windows[-1][1] + 1:
+                first, _, start, _ = windows.pop()
+            else:
+                first, start = index, float(segments[index].start)
+            windows.append((first, index, start, float(segments[index].end)))
+        if len(windows) <= 2 and sum(end - start for _, _, start, end in windows) <= 0.60 * duration:
+            return windows
         return []
-    return windows
+
+    # Keep whole neighboring segments when they fit. For longer segments, borrow
+    # context for decoding while keeping those neighbors unchanged in the transcript.
+    neighbors = {j for i in bad for j in range(max(0, i - 1), min(len(segments), i + 2))}
+    whole_segments = windows_for(neighbors)
+    if whole_segments:
+        return whole_segments
+    padded = [(first, last, max(0, start - .35), min(float(segments[-1].end), end + .35))
+              for first, last, start, end in windows_for(bad) if end > start]
+    return padded if sum(end - start for _, _, start, end in padded) <= .60 * duration else []
 
 
 def offset_segment(segment: Any, offset: float) -> Any:
@@ -1010,12 +1030,54 @@ def offset_segment(segment: Any, offset: float) -> Any:
         compression_ratio=getattr(segment, "compression_ratio", 1))
 
 
+def _trim_retry_context(segments: list[Any], start: float, end: float) -> list[Any]:
+    selected = []
+    for segment in segments:
+        if start <= segment.start and segment.end <= end:
+            selected.append(segment)
+        elif segment.start < end and segment.end > start:
+            if not segment.words:
+                return []
+            words = [word for word in segment.words if start <= (word.start + word.end) / 2 < end]
+            if words:
+                trimmed = offset_segment(segment, 0)
+                trimmed.text = "".join(word.word for word in words).strip()
+                trimmed.words = [SimpleNamespace(word=word.word, probability=word.probability,
+                    start=max(start, word.start), end=min(end, word.end)) for word in words]
+                trimmed.start = trimmed.words[0].start
+                trimmed.end = trimmed.words[-1].end
+                selected.append(trimmed)
+    return selected
+
+
 def _critical_decode_tokens(text: str, terms: list[str] | None = None) -> list[str]:
-    identifiers = {term.casefold() for term in terms or [] if re.fullmatch(r'[A-Z][A-Z0-9]{1,7}', term)}
-    identifiers.update({'bfs', 'dfs', 'fifo', 'lifo'})
-    pattern = r"\b\d+(?:[.,]\d+)?[a-z]*\b|\b(?:không|chưa|chẳng|not|never|cannot|can't|no)\b"
-    pattern += '|\\b(?:' + '|'.join(re.escape(term) for term in sorted(identifiers)) + ')\\b'
-    return re.findall(pattern, text.casefold())
+    identifiers = {" ".join(term.casefold().split()) for term in terms or []}
+    identifiers = {term for term in identifiers if 2 <= len(term) <= 60
+                   and re.fullmatch(r"[^\W_]+(?:[ -][^\W_]+){0,3}", term)}
+    identifiers.update({'bfs', 'dfs', 'fifo', 'lifo', 'batch', 'epoch', 'relu', 'sigmoid'})
+    pattern = r"\b\d+(?:[.,]\d+)?(?:\s*(?:tb|gb|mb|kb|hz|ms))?\b"
+    pattern += r"|\b(?:không|chưa|chẳng|not|never|cannot|can't|no|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|phẩy)\b"
+    ordered = sorted(identifiers, key=lambda term: (-len(term), term))
+    pattern += '|\\b(?:' + '|'.join(re.escape(term).replace(r"\ ", r"\s+") for term in ordered) + ')\\b'
+    return [re.sub(r"\s+", "", value).replace(",", ".") for value in re.findall(pattern, text.casefold())]
+
+
+def _repeated_recognition_phrase(text: str) -> bool:
+    words = re.findall(r"[^\W_]+", text.casefold())
+    for size in (3, 4, 5, 6):
+        for offset in range(len(words) - size * 4 + 1):
+            if words[offset:offset + size] * 4 == words[offset:offset + size * 4]:
+                return True
+    return False
+
+
+def _unfinished_transcript_tail(text, segments, info) -> bool:
+    if not segments:
+        return False
+    duration = getattr(info, "duration", None)
+    if not isinstance(duration, (int, float)) or duration - float(segments[-1].end) < 1.0:
+        return False
+    return bool(re.search(r"\b(?:là|bằng|gồm|bao gồm|is|equals|are)\s*[.!?,]*\s*$", text.casefold()))
 
 
 def _transcribe_bytes_locked(
@@ -1027,6 +1089,7 @@ def _transcribe_bytes_locked(
     hotwords: list[str] | None = None,
     ambient_noise_dbfs: float | None = None,
     force_accurate: bool = False,
+    last_attempt: bool = False,
     write_ready_marker: bool = True,
 ) -> dict[str, Any]:
     decode_trace: list[dict[str, Any]] = []
@@ -1046,7 +1109,12 @@ def _transcribe_bytes_locked(
         }
         captured = {}
 
-        def decode(beam_size: int, best_of: int, source=None, assembled=None) -> dict[str, Any]:
+        def decode(beam_size: int, best_of: int, source=None, assembled=None, hints=None, *,
+                   relaxed_vad: bool = False) -> dict[str, Any]:
+            parameters = vad_parameters if not relaxed_vad else {
+                **vad_parameters, "threshold": .35, "neg_threshold": .20,
+                "min_speech_duration_ms": 150, "speech_pad_ms": max(500, vad_parameters["speech_pad_ms"]),
+            }
             segments, info = assembled if assembled is not None else _decode_with_fallback(
                 settings,
                 lambda model: model.transcribe(
@@ -1056,11 +1124,11 @@ def _transcribe_bytes_locked(
                     best_of=best_of,
                     temperature=0,
                     vad_filter=True,
-                    vad_parameters=vad_parameters,
-                    condition_on_previous_text=vad_profile["name"] in {"quiet", "moderate"},
+                    vad_parameters=parameters,
+                    condition_on_previous_text=not relaxed_vad and vad_profile["name"] in {"quiet", "moderate"},
                     word_timestamps=True,
-                    hallucination_silence_threshold=2.0,
-                    hotwords=" ".join(hotwords or []) or None,
+                    hallucination_silence_threshold=None if relaxed_vad else 2.0,
+                    hotwords=" ".join(hints or []) or None,
                 ),
                 trace=decode_trace,
             )
@@ -1110,13 +1178,19 @@ def _transcribe_bytes_locked(
         result = decode(fast_beam, fast_beam)
         initial = result
         initial_segments, initial_info = captured["segments"], captured["info"]
+        unfinished_tail = _unfinished_transcript_tail(initial["text"], initial_segments, initial_info)
+        if unfinished_tail:
+            initial["quality_warnings"].append("Bản chép dừng ở giữa ý cuối; cần đối chiếu phần đuôi bản ghi.")
         metrics = result["metrics"]
+        repeated_phrase = bool(metrics.get("repeated_phrase"))
         noisy = (
             ambient_noise_dbfs is not None
             and ambient_noise_dbfs > settings.stt_max_ambient_noise_dbfs
         )
         needs_accurate_pass = not force_accurate and (
             result.get("needs_retry")
+            or unfinished_tail
+            or repeated_phrase
             or bool(result.get("uncertain_spans"))
             or float(metrics.get("confidence") or 0.0) < 0.70
             or float(metrics.get("uncertain_word_ratio") or 0.0) > 0.20
@@ -1129,14 +1203,24 @@ def _transcribe_bytes_locked(
             result["decode_passes"] = 1
             result["decode_strategy"] = "forced_accurate"
         elif needs_accurate_pass:
-            windows = selective_retry_windows(initial_segments)
+            # Sparse low-confidence words alone do not establish that the rest is reliable.
+            localized = (not unfinished_tail and not repeated_phrase and not initial["needs_retry"]
+                         and float(metrics.get("confidence") or 0) >= max(.65, settings.stt_min_confidence))
+            windows = selective_retry_windows(initial_segments) if localized else []
             if windows:
                 from faster_whisper.audio import decode_audio
+                from app.services.transcript_corrector import spoken_term_hints
                 samples = decode_audio(temporary_path, sampling_rate=16000)
                 merged, cursor = [], 0
                 for first, last, start, end in windows:
-                    decode(5, 5, source=samples[int(start * 16000):int(end * 16000)])
+                    span = " ".join(segment.text for segment in initial_segments[first:last + 1])
+                    decode(5, 5, source=samples[int(start * 16000):int(end * 16000)],
+                           hints=spoken_term_hints(span, hotwords or []))
                     replacements = [offset_segment(s, start) for s in captured["segments"]]
+                    target_start = float(initial_segments[first].start)
+                    target_end = float(initial_segments[last].end)
+                    if start < target_start or end > target_end:
+                        replacements = _trim_retry_context(replacements, target_start, target_end)
                     if not replacements or any(s.start < start - .1 or s.end > end + .1 for s in replacements):
                         replacements = initial_segments[first:last + 1]
                     merged.extend(initial_segments[cursor:first])
@@ -1146,23 +1230,49 @@ def _transcribe_bytes_locked(
                 result = decode(5, 5, assembled=(merged, initial_info))
                 strategy, passes = "selective_retry", 1 + len(windows)
             else:
-                result = decode(5, 5)
-                strategy, passes = "quality_retry", 2
+                result = decode(5, 5, relaxed_vad=unfinished_tail or repeated_phrase)
+                strategy, passes = ("tail_retry" if unfinished_tail else "quality_retry"), 2
             alternate = result
-            if float(result["metrics"].get("quality_score") or 0) < float(initial["metrics"].get("quality_score") or 0):
+            disagreement = _critical_decode_tokens(initial["text"], hotwords) != _critical_decode_tokens(alternate["text"], hotwords)
+            stopped_repeating = repeated_phrase and not result["metrics"].get("repeated_phrase") and not result["needs_retry"]
+            if (not stopped_repeating and
+                    float(result["metrics"].get("quality_score") or 0) < float(initial["metrics"].get("quality_score") or 0)):
                 result = initial
                 strategy += "_retained_initial"
             if initial['text'] != alternate['text']:
                 result['recognition_alternatives'] = [initial['text'], alternate['text']]
-            if _critical_decode_tokens(initial["text"], hotwords) != _critical_decode_tokens(alternate["text"], hotwords):
+            if disagreement:
                 result["quality_warnings"].append("Các lượt nhận dạng khác nhau ở số, phủ định hoặc thuật ngữ quan trọng; cần đối chiếu voice.")
                 result["recognition_alternatives"] = [initial["text"], alternate["text"]]
+            if unfinished_tail and _unfinished_transcript_tail(result["text"], captured["segments"], captured["info"]):
+                warning = "Bản chép dừng ở giữa ý cuối; cần đối chiếu phần đuôi bản ghi."
+                if warning not in result["quality_warnings"]:
+                    result["quality_warnings"].append(warning)
             result["decode_passes"] = passes
             result["decode_strategy"] = strategy
             result["retry_windows"] = [{"start": a, "end": b} for _, _, a, b in windows]
         else:
             result["decode_passes"] = 1
             result["decode_strategy"] = "adaptive_fast"
+        if last_attempt and (result["needs_retry"] or transcript_assurance(result)["transcript_status"] == "needs_review"):
+            result["final_recording_recheck"] = "unverified"
+            try:
+                rechecked = decode(5, 5, relaxed_vad=True)
+            except SpeechToTextError:
+                result["final_recording_recheck"] = "unavailable"
+            else:
+                alternatives = list(dict.fromkeys([*(result.get("recognition_alternatives") or []),
+                                                   result["text"], rechecked["text"]]))
+                if (not rechecked["needs_retry"] and transcript_assurance(rechecked)["transcript_status"] == "processed"
+                        and all(text.casefold().strip(" .!?") == rechecked["text"].casefold().strip(" .!?")
+                                for text in alternatives)):
+                    rechecked.update(decode_passes=result["decode_passes"] + 1, decode_strategy="final_recording_recheck",
+                                     final_recording_recheck="verified")
+                    result = rechecked
+                else:
+                    result["decode_passes"] += 1
+                    if len(alternatives) > 1:
+                        result["recognition_alternatives"] = alternatives
         result["metrics"]["initial_beam_size"] = fast_beam
         result["metrics"]["final_beam_size"] = 5 if needs_accurate_pass else fast_beam
         result["timings"] = {"decode_attempts": decode_trace}
@@ -1197,6 +1307,7 @@ def transcribe_bytes(
     hotwords: list[str] | None = None,
     ambient_noise_dbfs: float | None = None,
     force_accurate: bool = False,
+    last_attempt: bool = False,
     release_after: bool = False,
     write_ready_marker: bool = True,
 ) -> dict[str, Any]:
@@ -1214,6 +1325,7 @@ def transcribe_bytes(
                 hotwords=hotwords,
                 ambient_noise_dbfs=ambient_noise_dbfs,
                 force_accurate=force_accurate,
+                last_attempt=last_attempt,
                 write_ready_marker=write_ready_marker,
             )
             result.setdefault("timings", {}).update({

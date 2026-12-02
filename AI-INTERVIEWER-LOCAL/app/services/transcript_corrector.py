@@ -67,6 +67,8 @@ NUMBER_SOUNDS = {
 }
 
 COMMON_UNCERTAIN_ASR = {"dới": "với"}
+TECHNICAL_TOKEN = re.compile(r"(?:[0-9][A-Za-z]{1,5}|[A-Za-z]{1,5}[0-9])")
+UPPER_ACRONYM = re.compile(r"[A-Z]{2,8}")
 
 
 def _words(value: str) -> list[str]:
@@ -99,18 +101,15 @@ def _is_pronounced_acronym(source: str, target: str) -> bool:
 def _is_pronounced_technical_token(source: str, target: str) -> bool:
     if re.search(r"[^\w\s'-]|[\r\n]", source):
         return False
-    match = re.fullmatch(r"(\d)([A-Za-z]{1,5})", target.strip())
-    if not match:
+    token = target.strip().upper()
+    if not TECHNICAL_TOKEN.fullmatch(token):
         return False
-    digit, acronym = match.groups()
-    words = _words(source)
-    sounds = [_plain_text(words[0])] + [unicodedata.normalize("NFC", word) for word in words[1:]] if words else []
+    words = [unicodedata.normalize("NFC", word) for word in _words(source)]
     return (
-        len(sounds) == len(acronym) + 1
-        and sounds[0] in NUMBER_SOUNDS[digit]
-        and all(
-            sound in LETTER_SOUNDS.get(letter, set())
-            for sound, letter in zip(sounds[1:], acronym.upper())
+        len(words) == len(token) and all(
+            _plain_text(word) in NUMBER_SOUNDS[character] if character.isdigit()
+            else word in LETTER_SOUNDS[character]
+            for word, character in zip(words, token)
         )
     )
 
@@ -126,6 +125,8 @@ def _safe_replacement(source: str, target: str, approved_terms: list[str]) -> bo
         or _is_pronounced_technical_token(source, target)
     ):
         return True
+    if UPPER_ACRONYM.fullmatch(target) and source_plain != target_plain:
+        return False
     if re.search(r"\d", source + target) and source_plain != target_plain:
         return False
     if abs(len(_words(source)) - len(_words(target))) > 1:
@@ -142,9 +143,9 @@ def _acronym_corrections(
     matches = list(re.finditer(r"[^\W_]+(?:['-][^\W_]+)*", raw_text, flags=re.UNICODE))
     changes: list[dict[str, str]] = []
     for term in approved_terms:
-        technical = re.fullmatch(r"(\d)([A-Za-z]{1,5})", term.strip())
+        technical = TECHNICAL_TOKEN.fullmatch(term.strip())
         if technical:
-            source_word_count = len(technical.group(2)) + 1
+            source_word_count = len(technical[0])
             for index in range(len(matches) - source_word_count + 1):
                 first = matches[index]
                 last = matches[index + source_word_count - 1]
@@ -182,6 +183,11 @@ def _acronym_corrections(
     return changes
 
 
+def spoken_term_hints(span: str, terms: list[str]) -> list[str]:
+    candidates = [term for term in terms if UPPER_ACRONYM.fullmatch(term) or TECHNICAL_TOKEN.fullmatch(term)]
+    return list(dict.fromkeys(item["target"] for item in _acronym_corrections(span, candidates)))
+
+
 def _glossary_corrections(
     raw_text: str,
     approved_terms: list[str],
@@ -192,6 +198,8 @@ def _glossary_corrections(
     matches = list(re.finditer(r"[^\W_]+(?:['-][^\W_]+)*", raw_text, flags=re.UNICODE))
     candidates: list[tuple[float, int, int, dict[str, str]]] = []
     for term in approved_terms:
+        if UPPER_ACRONYM.fullmatch(term.strip()) or TECHNICAL_TOKEN.fullmatch(term.strip()):
+            continue
         term_words = _words(term)
         if not term_words or len(term_words) > 6:
             continue
@@ -365,9 +373,9 @@ def _apply_audited_corrections(
 
 
 def _source_is_uncertain(source: str, uncertain_spans: list[str]) -> bool:
-    source_plain = _plain_text(source)
-    return bool(source_plain) and any(
-        source_plain == _plain_text(span) or source_plain in _plain_text(span)
+    words = " ".join(_words(unicodedata.normalize("NFC", source)))
+    return bool(words) and any(
+        f" {words} " in f" {' '.join(_words(unicodedata.normalize('NFC', span)))} "
         for span in uncertain_spans
     )
 
@@ -483,8 +491,7 @@ async def _correct_transcript_impl(
             **base,
             "corrected_text": deterministic_text if deterministic_accepted else raw_text,
             "correction_applied": deterministic_accepted and deterministic_text != raw_text,
-            "correction_engine": "deferred:session",
-            "correction_deferred": True,
+            "correction_engine": "local-only",
             "edit_ratio": deterministic_edit_ratio,
             "corrections": deterministic_applied if deterministic_accepted else [],
             "rejected_corrections": deterministic_rejected,

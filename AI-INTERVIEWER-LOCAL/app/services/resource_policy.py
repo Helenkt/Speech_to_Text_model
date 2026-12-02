@@ -53,6 +53,8 @@ def ollama_request_resources(settings) -> dict:
     policy = detect_resource_policy()
     keep_alive = settings.ollama_keep_alive
     options = {"num_thread": policy.cpu_threads}
+    if settings.ollama_cpu_only:
+        options["num_gpu"] = 0
     if policy.staged:
         # Preserve the context/output budgets; smaller batches reduce scratch RAM.
         options["num_batch"] = policy.llm_batch_size

@@ -16,6 +16,9 @@ _GREATER = r"cao hon|lon hon|nhieu hon|greater than|higher than|more than|>"
 _LESS = r"thap hon|nho hon|it hon|less than|lower than|fewer than|<"
 _EQUAL = r"bang nhau|bang voi|bang|equal to|same as|="
 _IGNORED_ENTITIES = {
+    "can",
+    "chiem",
+    "het",
     "cau",
     "co",
     "duoc",
@@ -39,6 +42,14 @@ class FactCheck:
     evidence: str = ""
     entities: tuple[str, ...] = ()
     verification_rule: str = ""
+    evidence_quotes: tuple[str, ...] = ()
+    conflict_confirmed: bool = False
+
+    @property
+    def grading_status(self) -> str | None:
+        if self.status == "conflicted":
+            return "contradicted" if self.conflict_confirmed else "unresolved"
+        return {"supported": "met", "contradicted": "contradicted", "missing": "missing"}.get(self.status)
 
 
 def split_clauses(value: str) -> list[str]:
@@ -46,6 +57,7 @@ def split_clauses(value: str) -> list[str]:
     protected: list[tuple[int, int]] = []
     quoted = re.compile(r'"[^"\n]*"|(?<!\w)\x27[^\x27\n]*\x27(?!\w)|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019')
     protected.extend((match.start(), match.end()) for match in quoted.finditer(value))
+    protected.extend(match.span() for match in re.finditer(r"\b(?:this|self)\.[A-Za-z_]\w*\b", value))
     start, clauses = 0, []
     for match in re.finditer(r"[!?;\n]+|(?<!\d)\.|\.(?!\d)", value):
         if any(left <= match.start() < right for left, right in protected):
@@ -100,6 +112,7 @@ def _canonical_unit(value: str) -> str:
         "phan tram": "percent",
         "byte": "byte",
         "bytes": "byte",
+        "bits": "bit",
         "giay": "second",
         "s": "second",
         "phut": "minute",
@@ -110,12 +123,188 @@ def _canonical_unit(value: str) -> str:
 
 def extract_entity_values(value: str) -> dict[str, tuple[float, str]]:
     facts: dict[str, tuple[float, str]] = {}
+    ambiguous = set()
     for match in _ENTITY_VALUE.finditer(plain_text(value)):
         entity = match.group("entity").strip()
         if entity in _IGNORED_ENTITIES:
             continue
-        facts[entity] = (_number(match.group("value")), _canonical_unit(match.group("unit")))
+        observation = (_number(match.group("value")), _canonical_unit(match.group("unit")))
+        if entity in facts and observation != facts[entity]:
+            ambiguous.add(entity)
+        facts[entity] = observation
+    for entity in ambiguous:
+        del facts[entity]
     return facts
+
+
+# Keep the input count attached to its result. One question may ask for several counts.
+_COUNTED_ITEM = r"(?P<count>[0-9]+)\s+(?P<item>[a-z]+(?: [a-z]+){0,3}?)"
+_MEASURE = re.compile(_COUNTED_ITEM + r" (?:(?P<modifier>khong|chua|luon|co the|co le|se) )?"
+                      r"(?:can|chiem|het) (?P<amount>[0-9]+) (?P<unit>bytes?|bits?|ms|giay)"
+                      r"(?:, (?:tang )?gap (?P<factor>doi|hai lan|ba lan)"
+                      r"(?: dung luong cua (?P<relative_count>[0-9]+) (?P<relative_item>[a-z]+(?: [a-z]+){0,3}))?)?")
+_COUNT_ABSTENTION = re.compile(r"(?:voi )?" + _COUNTED_ITEM + r" (?:thi )?(?:em |toi )?(?:khong|chua) (?:biet|nho)")
+_MEASURE_SCALES = {"bit": ("storage", 1), "byte": ("storage", 8),
+                   "ms": ("time", 1), "second": ("time", 1000)}
+
+# Only fully parsed social remarks can be set aside. Unrecognized prose can still
+# express a calculation, an analogy, a correction or a reference to an earlier value.
+_ACTIVITY = r"(?:nghe nhac|di dao|choi the thao|da bong|doc sach|xem phim|di bo)"
+_TIME_OF_DAY = r"(?:(?:vao )?(?:cuoi tuan|buoi sang|buoi chieu|buoi toi))"
+_SOCIAL_REMARK = re.compile(
+    rf"(?:(?:em|toi|minh) (?:rat )?thich {_ACTIVITY}(?:(?:, | va ){_ACTIVITY})*(?: {_TIME_OF_DAY})?"
+    rf"|(?:(?:hom nay|hom qua|cuoi tuan) )?(?:thoi tiet|troi) (?:kha |rat )?(?:dep|nang|mua|mat me)"
+    rf"|(?:em |toi )?(?:xin chao|cam on)(?: thay| co| thay co)?)"
+)
+
+
+_DIGITS_VI = dict(zip("không một hai ba bốn năm sáu bảy tám chín".split(), range(10)))
+_DIGITS_VI.update({"mốt": 1, "tư": 4, "lăm": 5})
+_ONE_VI = "|".join(_DIGITS_VI)
+_HUNDREDS_VI = re.compile(
+    rf"(?:(?P<h>{_ONE_VI}) trăm(?: (?:lẻ |linh )?)?)?"
+    rf"(?:(?P<ten>mười)|(?P<t>{_ONE_VI}) mươi)?(?: ?(?P<u>{_ONE_VI}))?"
+)
+_SPOKEN_FIELD = re.compile(
+    rf"(?P<prefix>^|\b(?:với|cần|chiếm|hết|dung lượng của) )"
+    rf"(?P<number>(?:{_ONE_VI}|mười|mươi|trăm|lẻ|linh|nghìn|ngàn)"
+    rf"(?: (?:{_ONE_VI}|mười|mươi|trăm|lẻ|linh|nghìn|ngàn))*)(?= )"
+)
+
+
+def _measure_text(clause: str) -> str:
+    def replace(match):
+        groups = re.split(r" (?:nghìn|ngàn)(?: |$)", match["number"])
+        if len(groups) > 2:
+            return match[0]
+        number = 0
+        for group in groups:
+            digits = _HUNDREDS_VI.fullmatch(group)
+            if not digits or group.endswith((" lẻ", " linh")):
+                return match[0]
+            number = number * 1000 + 100 * _DIGITS_VI.get(digits["h"], 0)
+            number += 10 * (1 if digits["ten"] else _DIGITS_VI.get(digits["t"], 0))
+            number += _DIGITS_VI.get(digits["u"], 0)
+        return match["prefix"] + str(number)
+
+    return plain_text(_SPOKEN_FIELD.sub(replace, unicodedata.normalize("NFC", clause.lower())))
+
+
+def check_quantity_point(point: str, answer: str) -> FactCheck | None:
+    required = _MEASURE.fullmatch(_measure_text(point.strip(" .")))
+    if not required or required["modifier"]:
+        return None
+    unknown = FactCheck("unknown", 0, verification_rule="quantity:unparsed_scope")
+    if "?" in answer:
+        return unknown
+    outcomes = []
+    abstention = ""
+    previous = None
+    previous_clause = ""
+    linked = {}
+    measured_values = {}
+    inferred_baselines = set()
+    explicit_ratio_clause = ""
+    social_remarks = []
+    clauses = split_clauses(answer)
+    for clause in clauses:
+        text = _measure_text(clause)
+        if _SOCIAL_REMARK.fullmatch(text):
+            social_remarks.append(clause)
+            continue
+        measured = _MEASURE.fullmatch(text)
+        baseline, baseline_clause = previous, previous_clause
+        previous, previous_clause = measured, clause
+        target = measured or _COUNT_ABSTENTION.fullmatch(text)
+        if not target:
+            return unknown
+        target_key = target["count"].lstrip("0"), target["item"]
+        value = ((measured["amount"].lstrip("0"), _canonical_unit(measured["unit"]))
+                 if measured and measured["modifier"] in {None, "luon"} else None)
+        measured_values.setdefault(target_key, {}).setdefault(value, clause)
+        if target["count"].lstrip("0") != required["count"].lstrip("0"):
+            continue
+        if target["item"] != required["item"]:
+            if target["item"].startswith(required["item"] + " "):
+                return unknown
+            continue
+        if not measured:
+            abstention = clause
+            continue
+        same_unit = _canonical_unit(measured["unit"]) == _canonical_unit(required["unit"])
+        if not same_unit:
+            return unknown
+        correct = measured["amount"].lstrip("0") == required["amount"].lstrip("0")
+        if measured["modifier"] == "khong":
+            if not correct or measured["factor"]:
+                return unknown
+            correct = False
+        elif measured["modifier"] not in {None, "luon"}:
+            return unknown
+        if correct and required["factor"]:
+            if not measured["factor"]:
+                return unknown
+            relative = measured["relative_count"], measured["relative_item"]
+            if relative == (None, None) and required["relative_count"]:
+                if (not baseline or baseline["modifier"] not in {None, "luon"}
+                        or _canonical_unit(baseline["unit"]) != _canonical_unit(measured["unit"])
+                        or len(measured["amount"]) > 16 or len(baseline["amount"]) > 16):
+                    return unknown
+                factor = 3 if measured["factor"] == "ba lan" else 2
+                if int(baseline["amount"]) * factor != int(measured["amount"]) or not int(baseline["amount"]):
+                    return unknown
+                relative = baseline["count"], baseline["item"]
+                inferred_baselines.add((baseline["count"].lstrip("0"), baseline["item"]))
+                linked[clause] = baseline_clause
+            count, item = relative
+            if ((required["relative_count"] or "").lstrip("0") != (count or "").lstrip("0")
+                    or required["relative_item"] != item):
+                return unknown
+            correct = (required["factor"] == "ba lan") == (measured["factor"] == "ba lan")
+            if correct and measured["relative_count"]:
+                explicit_ratio_clause = clause
+        outcomes.append((correct, clause))
+    if any(len(measured_values[key]) != 1 for key in inferred_baselines):
+        return unknown
+    if explicit_ratio_clause:
+        # A named baseline may appear before or after the ratio in a spoken answer.
+        key = required["relative_count"].lstrip("0"), required["relative_item"]
+        dimension, scale = _MEASURE_SCALES[_canonical_unit(required["unit"])]
+        factor = 3 if required["factor"] == "ba lan" else 2
+        ambiguous = False
+        for value, source in measured_values.get(key, {}).items():
+            if value is None or len(value[0]) > 16 or len(required["amount"]) > 16:
+                ambiguous = True
+                continue
+            amount, unit = value
+            other_dimension, other_scale = _MEASURE_SCALES[unit]
+            if other_dimension != dimension:
+                ambiguous = True
+                continue
+            if int(amount or "0") * other_scale * factor != int(required["amount"]) * scale:
+                return FactCheck("conflicted", .99, "Tỉ lệ nêu ra trái với hai số liệu trong câu trả lời.",
+                                 explicit_ratio_clause, verification_rule="quantity:ratio",
+                                 evidence_quotes=(source, explicit_ratio_clause), conflict_confirmed=True)
+            linked[explicit_ratio_clause] = source
+        if ambiguous:
+            return unknown
+    if not outcomes:
+        if social_remarks and len(social_remarks) == len(clauses):
+            return FactCheck("missing", .99, "Câu trả lời chỉ gồm lời ngoài lề và chưa nêu đại lượng được hỏi.",
+                             social_remarks[0], verification_rule="quantity:no_measurement",
+                             evidence_quotes=tuple(social_remarks))
+        return FactCheck("missing", .99, "Người trả lời chưa biết giá trị ở trường hợp này.", abstention,
+                         verification_rule="quantity:abstention") if abstention else unknown
+    if abstention:
+        return unknown
+    correct, quote = outcomes[0]
+    if any(other != correct for other, _ in outcomes):
+        return FactCheck("conflicted", .99, "Có hai giá trị trái nhau cho cùng một đối tượng.", quote,
+                         evidence_quotes=tuple(dict.fromkeys(c for _, c in outcomes)), conflict_confirmed=True,
+                         verification_rule="quantity:count")
+    return FactCheck("supported" if correct else "contradicted", .99,
+                     "Đối chiếu số lượng, đối tượng và đơn vị của tiêu chí.", quote, verification_rule="quantity:count",
+                     evidence_quotes=(linked[quote], quote) if quote in linked else ())
 
 
 def _compare(left: float, right: float) -> str:
@@ -187,7 +376,13 @@ def _relation_holds(relation: str, actual: str) -> bool:
 def check_rubric_point(question: dict[str, Any], answer: str, point: str) -> FactCheck:
     """Return only facts attributable to this point, never a whole-answer grade."""
     from app.services.course_verifier import check_course_point
+    from app.services.dsa_rubric import check_structured_point
     from app.services.traversal_facts import check_traversal_point
+    if measured := check_quantity_point(point, answer):
+        return measured
+    structured = check_structured_point(question, answer, point)
+    if structured.verification_rule:
+        return structured
     traversal = check_traversal_point(question, answer, point)
     if traversal.status != 'unknown':
         return traversal
@@ -203,10 +398,14 @@ def check_rubric_point(question: dict[str, Any], answer: str, point: str) -> Fac
     if explicit_rejection:
         evidence = explicit_rejection[0]
     if evidence:
-        # A later correction or an inconsistent assertion requires semantic adjudication.
-        positive = plain_text(point).strip(" .")
-        if any(clause.startswith(positive) for clause in clauses):
-            return FactCheck("conflicted", 0.0, "Cùng một ý vừa được khẳng định vừa bị phủ định.", evidence)
+        if any(clause.startswith(normalized_point) for clause in clauses):
+            originals = {plain_text(clause).strip(" ."): clause for clause in split_clauses(answer)}
+            confirmed = ("?" not in answer and normalized_point in clauses
+                         and normalized_point in originals and evidence in originals)
+            return FactCheck("conflicted", .99 if confirmed else 0.0,
+                             "Cùng một ý vừa được khẳng định vừa bị phủ định.", evidence,
+                             evidence_quotes=(originals[normalized_point], originals[evidence]) if confirmed else (),
+                             conflict_confirmed=confirmed)
         return FactCheck("contradicted", 0.99,
                          f"Câu trả lời phủ định trực tiếp tiêu chí: {point}.", evidence)
 
@@ -257,7 +456,13 @@ def check_rubric_point(question: dict[str, Any], answer: str, point: str) -> Fac
             continue
         judgments.append((_relation_holds(relation, _compare(left_value, right_value)), quote))
     if len({correct for correct, _ in judgments}) > 1:
-        return FactCheck("conflicted", 0.0, "Các quan hệ so sánh trong câu trả lời không nhất quán.")
+        originals = {plain_text(clause).strip(): clause for clause in split_clauses(answer)}
+        confirmed = "?" not in answer and all(quote.strip() in originals for _, quote in judgments)
+        quotes = tuple(dict.fromkeys(originals[quote.strip()] for _, quote in judgments)) if confirmed else ()
+        return FactCheck("conflicted", .995 if confirmed else 0.0,
+                         "Các quan hệ so sánh trong câu trả lời không nhất quán.",
+                         quotes[0] if quotes else "", tuple(entities),
+                         evidence_quotes=quotes, conflict_confirmed=confirmed)
     if not judgments:
         return FactCheck("unknown", 0.0)
     # This narrow rule can establish a single numeric comparison, not a compound criterion.

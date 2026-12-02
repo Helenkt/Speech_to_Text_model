@@ -41,8 +41,8 @@ function setup(report = fixture.mixed, origin = "practice") {
 test("partial grade is never presented as whole-session 100 percent", () => {
   const { nodes } = setup();
   assert.equal(nodes.get("reportPercentage").textContent, "—");
-  assert.equal(nodes.get("reportScore").textContent, "—");
-  assert.equal(nodes.get("reportVerdict").textContent, "Chưa đủ điểm toàn bài");
+  assert.equal(nodes.get("reportScore").textContent, "5");
+  assert.equal(nodes.get("reportVerdict").textContent, "Điểm tạm theo rubric");
   assert.match(nodes.get("reportCoverage").textContent, /1\/2/);
   assert.match(nodes.get("reportSummaryText").textContent, /1 câu chưa có điểm đã xác minh/);
   assert.doesNotMatch(nodes.get("reportSummaryText").textContent, /100\/100/);
@@ -83,6 +83,15 @@ test("an empty report never invents zero or a final grade", () => {
   const { nodes } = setup(empty);
   assert.equal(nodes.get("reportScore").textContent, "—");
   assert.equal(nodes.get("reportTotalScore").textContent, "—");
+});
+
+test("teacher sees the first rubric score while independent review is pending", () => {
+  const report = structuredClone(fixture.full);
+  report.session.interview_mode = "real";
+  Object.assign(report.answers[0].evaluation, {grading_pending: true, initial_score_available: true,
+    final_score: null, original_score_breakdown: {score: 6, status: "final"}});
+  const {nodes} = setup(report, "teacher");
+  assert.match(nodes.get("answerDetails").innerHTML, /Điểm lần đầu: 60\/100 · Đang đối chiếu/);
 });
 
 test("history shows coverage and withholds an incomplete whole-session grade", () => {
@@ -175,9 +184,9 @@ test("practice exposes subject and competency coverage without turning partial m
   assert.equal(nodes.get("reportLegacyCompetencies").classList.contains("hidden"), true);
   assert.match(nodes.get("practiceSubjectRows").innerHTML, /DSA101/);
   assert.match(nodes.get("practiceSubjectRows").innerHTML, /1\/2 câu/);
-  assert.match(nodes.get("practiceCompetencyRows").innerHTML, /Chưa đủ bằng chứng/);
+  assert.match(nodes.get("practiceCompetencyRows").innerHTML, /5\/10 tạm tính/);
   assert.doesNotMatch(nodes.get("practiceSubjectRows").innerHTML, /10\/10/);
-  assert.match(nodes.get("practiceSessionGrade").textContent, /Chưa đủ bằng chứng/);
+  assert.match(nodes.get("practiceSessionGrade").textContent, /Điểm đề xuất, còn ý cần xem lại/);
 });
 
 test("fully graded API reports expose per-course, per-competency and per-question scores on scale ten", () => {
@@ -200,7 +209,7 @@ test("weighted criteria use backend points and never invent zero for unresolved 
   assert.match(html, /Chưa xác minh \/ 3 điểm/);
   assert.doesNotMatch(html, /0 \/ 3 điểm/);
   const summary = api.practiceQuestionGradeHtml(evaluation.score_breakdown);
-  assert.match(summary, /Điểm câu: Chưa chốt/);
+  assert.match(summary, /Điểm câu: 7\/10 tạm tính/);
   assert.match(summary, /7\/10/);
   assert.match(summary, /7–10\/10/);
 });

@@ -36,7 +36,7 @@ function recording(app) {
   return probe;
 }
 const event = () => ({preventDefault() {}});
-const otherResponse = path => response(200, path === "/api/health" ? {question_generation: {}} : {languages: []});
+const otherResponse = path => response(200, path === "/api/runtime/client-settings" ? {question_generation: {}} : {languages: []});
 
 test("stale API 401 cannot log the next student out or stop their recording", async () => {
   const {app} = setup();
@@ -159,7 +159,7 @@ test("fresh initialization restores the authenticated user", async () => {
 test("an immediate session expiry after login leaves a usable login form", async () => {
   const {app, nodes} = setup();
   app.setFetch(async path => path === "/api/auth/login" ? response(200, {user: user(2)})
-    : path === "/api/health" ? response(401, {detail: "session expired"}) : otherResponse(path));
+    : path === "/api/runtime/client-settings" ? response(401, {detail: "session expired"}) : otherResponse(path));
   await app.login(event());
   assert.equal(app.state.user, null);
   assert.equal(nodes.get("loginButton").disabled, false);

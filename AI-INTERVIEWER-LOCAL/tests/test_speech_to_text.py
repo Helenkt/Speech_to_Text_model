@@ -4,6 +4,8 @@ import math
 import struct
 import wave
 
+import pytest
+
 import app.main as main_module
 import app.services.speech_to_text as speech_module
 
@@ -667,15 +669,47 @@ def test_selective_retry_preserves_unaffected_segments_and_global_timestamps(tes
         stream.setframerate(16000)
         stream.writeframes(b"\0\0" * (16000 * 16))
     monkeypatch.setattr(speech_module, "_get_model", lambda _: Model())
-    result = speech_module.transcribe_bytes(test_settings, output.getvalue(), filename="test.wav", language="en")
+    result = speech_module.transcribe_bytes(test_settings, output.getvalue(), filename="test.wav", language="en",
+        hotwords=["Nguyên lý FIFO", "HTTP"])
     assert result["decode_strategy"] == "selective_retry"
     assert result["text"] == "part0 part1 part2 repaired part4 part5 part6 part7"
     assert result["retry_windows"] == [{"start": 4.0, "end": 10.0}]
     assert result["segments"][3]["start"] == 6 and result["segments"][-1]["end"] == 16
     assert len(calls) == 2 and calls[1][1]["beam_size"] == 5
+    assert all(options["hotwords"] is None for _, options in calls)
     for item in initial:
         item.words[0].probability = .1
     assert speech_module.selective_retry_windows(initial) == []
+
+
+def test_selective_retry_pads_a_short_window_without_replacing_neighbor_text():
+    from types import SimpleNamespace as NS
+
+    def segment(start, end, words, confidence=.99):
+        return NS(text="".join(word.word for word in words), start=start, end=end, words=words,
+                  avg_logprob=-.01 if confidence > .7 else -1,
+                  no_speech_prob=.01, compression_ratio=1)
+
+    def word(text, start, end, probability=.99):
+        return NS(word=text, start=start, end=end, probability=probability)
+
+    initial = [segment(0, 4, [word(" left", 3, 4)]),
+               segment(4, 5, [word(" unclear", 4, 5, .1)], .1),
+               segment(5, 9, [word(" right", 5, 6)])]
+    assert speech_module.selective_retry_windows(initial) == [(1, 1, 3.65, 5.35)]
+    decoded = [segment(3.7, 5.3, [word(" left", 3.7, 4),
+                                  word(" repaired", 4, 5),
+                                  word(" right", 5, 5.3)])]
+    (trimmed,) = speech_module._trim_retry_context(decoded, 4, 5)
+    assert (trimmed.text, trimmed.start, trimmed.end) == ("repaired", 4, 5)
+
+
+def test_retry_critical_change_detection_keeps_terms_with_spaces_and_accents():
+    terms = ["khóa ngoại", "RTX 4060", "Wi-Fi 6"]
+    complete = speech_module._critical_decode_tokens("Khóa ngoại cần RTX  4060 và Wi-Fi 6.", terms)
+    changed = speech_module._critical_decode_tokens("Khóa chính cần ARTX 4060 và Wi-Fi 6.", terms)
+    assert complete == ["khóangoại", "rtx4060", "wi-fi6"]
+    assert changed == ["4060", "wi-fi6"]
 
 
 def test_disagreement_about_numbers_is_preserved_as_a_quality_warning(test_settings, monkeypatch):
@@ -696,6 +730,59 @@ def test_disagreement_about_numbers_is_preserved_as_a_quality_warning(test_setti
     assert any("phủ định" in warning for warning in result["quality_warnings"])
     checked = speech_module.assess_transcription_quality(result, minimum_confidence=.48)
     assert any("phủ định" in warning for warning in checked["quality_warnings"])
+
+
+def test_cutoff_after_number_intro_retries_with_relaxed_vad(test_settings, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    calls = []
+
+    class Model:
+        def transcribe(self, *_args, **kwargs):
+            calls.append(kwargs)
+            second = len(calls) > 1
+            segment = NS(text="Tốc độ học là không phẩy một." if second else "Tốc độ học là.",
+                start=0, end=3.6 if second else 1.6, avg_logprob=-.05, no_speech_prob=.01,
+                compression_ratio=1, words=[])
+            return iter([segment]), NS(language="vi", language_probability=1, duration=4.0)
+
+    monkeypatch.setattr(speech_module, "_get_model", lambda _: Model())
+    result = speech_module.transcribe_bytes(test_settings, b"audio", filename="test.webm", language="vi")
+    assert result["decode_strategy"] == "tail_retry"
+    assert calls[1]["vad_parameters"]["threshold"] == .35
+    assert result["recognition_alternatives"] == ["Tốc độ học là.", "Tốc độ học là không phẩy một."]
+    assert speech_module.transcript_assurance(result)["transcript_status"] == "needs_review"
+
+
+def test_repeated_phrase_is_flagged_even_when_decoder_confidence_is_high():
+    result = speech_module.assess_transcription_quality({
+        "text": "mô hình học " * 4, "metrics": {"confidence": .99, "maximum_compression_ratio": 1},
+    }, minimum_confidence=.48)
+    assert result["metrics"]["repeated_phrase"]
+    assert speech_module.transcript_assurance(result)["transcript_status"] == "needs_review"
+
+
+@pytest.mark.parametrize("last_text,expected", [("RAM 2GB", "verified"), ("RAM 3GB", "unverified")])
+def test_final_recording_recheck_requires_agreement(test_settings, monkeypatch, last_text, expected):
+    from types import SimpleNamespace as NS
+
+    calls = []
+    class Model:
+        def transcribe(self, *_args, **kwargs):
+            calls.append(kwargs)
+            relaxed = kwargs["vad_parameters"]["threshold"] == .35
+            text = last_text if relaxed else "RAM 2GB"
+            segment = NS(text=text, start=0, end=2, avg_logprob=-.2, no_speech_prob=.01, compression_ratio=1,
+                         words=[NS(word=text, start=0, end=2, probability=.99 if relaxed else .2)])
+            return iter([segment]), NS(language="en", language_probability=.99)
+
+    monkeypatch.setattr(speech_module, "_get_model", lambda _: Model())
+    result = speech_module.transcribe_bytes(test_settings, b"audio", filename="test.webm", language="en", last_attempt=True)
+    assert len(calls) == 3
+    assert result["text"] == "RAM 2GB"
+    assert result["final_recording_recheck"] == expected
+    assert speech_module.transcript_assurance(result)["transcript_status"] == (
+        "processed" if expected == "verified" else "needs_review")
 
 
 def test_microphone_check_endpoint_returns_backend_assessment(

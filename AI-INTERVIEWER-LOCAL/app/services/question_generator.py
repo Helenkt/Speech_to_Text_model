@@ -183,6 +183,7 @@ async def generate_question_drafts(
     subject: str,
     counts: dict[str, int],
     topic: str | None = None,
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     language = language.strip().lower()
     subject = subject.strip()
@@ -196,17 +197,25 @@ async def generate_question_drafts(
         raise QuestionGenerationError("Mỗi lần chỉ được sinh từ 1 đến 20 câu")
 
     with database(settings.database_path) as connection:
-        existing_questions = [
-            row["question"]
+        existing_records = [
+            {"question": row["question"], "reference_answer": row["reference_answer"],
+             "key_points": json.loads(row["key_points_json"])}
             for row in connection.execute(
-                "SELECT question FROM questions WHERE active = 1 AND bank_scope = 'learning' AND language = ? AND subject = ?",
+                "SELECT question, reference_answer, key_points_json FROM questions "
+                "WHERE active = 1 AND bank_scope = 'learning' AND language = ? AND subject = ?",
                 (language, subject),
             ).fetchall()
         ]
+        drafts = connection.execute("SELECT question_json FROM generated_questions WHERE status='draft'").fetchall()
+        for row in drafts:
+            draft = json.loads(row["question_json"])
+            if draft.get("language") == language and draft.get("subject") == subject:
+                existing_records.append(draft)
 
     generated: list[dict[str, Any]] = []
     for difficulty in ("Easy", "Medium", "Hard"):
-        for _ in range(int(counts.get(difficulty, 0))):
+        count = int(counts.get(difficulty, 0))
+        for index in range(count):
             sources = _load_sources(
                 settings,
                 language=language,
@@ -215,16 +224,24 @@ async def generate_question_drafts(
                 topic=topic,
             )
             if not sources:
-                raise QuestionGenerationError(
-                    f"Không có dữ liệu nguồn phù hợp cho mức {difficulty}"
-                )
+                error = f"Không có dữ liệu nguồn phù hợp cho mức {difficulty}"
+                if failures is None:
+                    raise QuestionGenerationError(error)
+                failures.append({"difficulty": difficulty, "remaining": count - index, "error": error})
+                break
             prompt = build_generation_prompt(
                 source_questions=sources,
                 target_difficulty=difficulty,
                 language=language,
                 subject=subject,
             )
-            candidate = await _generate_with_ollama(settings, prompt)
+            try:
+                candidate = await _generate_with_ollama(settings, prompt)
+            except QuestionGenerationError as exc:
+                if failures is None:
+                    raise
+                failures.append({"difficulty": difficulty, "remaining": count - index, "error": str(exc)})
+                break
             prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
             candidate.update(
                 {
@@ -256,7 +273,8 @@ async def generate_question_drafts(
             source_ids = {item["id"] for item in sources}
             result = validate_generated_question(
                 candidate,
-                existing_questions=existing_questions,
+                existing_questions=(str(item.get("question") or "") for item in existing_records),
+                existing_question_records=existing_records,
                 approved_source_ids=source_ids,
                 approved_sources={item["id"]: item for item in sources},
             )
@@ -268,7 +286,7 @@ async def generate_question_drafts(
             )
             generated.append(stored)
             if stored["status"] == "draft":
-                existing_questions.append(str(candidate.get("question") or ""))
+                existing_records.append(candidate)
     return generated
 
 

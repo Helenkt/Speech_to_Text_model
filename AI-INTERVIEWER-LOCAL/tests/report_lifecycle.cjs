@@ -263,7 +263,7 @@ test("delayed app initialization cannot update the next signed-in identity", asy
   const owner = {user_id: 2, role: "candidate", full_name: "A"};
   const loading = api.enterApp(owner);
   api.state.user = {user_id: 3, role: "candidate", full_name: "B"};
-  pending.get("/api/health")({question_generation: {model: "OLD OWNER MODEL"}});
+  pending.get("/api/runtime/client-settings")({question_generation: {model: "OLD OWNER MODEL"}});
   pending.get("/api/questions/summary")({languages: []});
   await loading;
   assert.notEqual(nodes.get("questionModelName").textContent, "OLD OWNER MODEL");
@@ -276,7 +276,7 @@ test("a restored completed report is discarded if its owner logs out while loadi
   api.setStorage({getItem() {return "RESTORED";}});
   api.setApi(async path => {
     if (path.endsWith("/resume")) throw Object.assign(new Error("completed"), {status: 409});
-    return path === "/api/health" ? {question_generation: {}} : {};
+    return path === "/api/runtime/client-settings" ? {question_generation: {}} : {};
   });
   let release;
   api.setSpeech(path => path.endsWith("/grading") ? Promise.resolve({state: "completed"})

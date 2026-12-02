@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="AI Interview chạy local với hai vai trò Giáo viên và Ứng viên">
   <title>AI Interview</title>
-  <link rel="stylesheet" href="/static/styles.css?v=1.18.11">
+  <link rel="stylesheet" href="/static/styles.css?v=1.18.13">
 </head>
 
 <body>
@@ -163,6 +163,8 @@
               </div>
               <span id="reviewManualLabel" class="quiet-tag hidden">Mở từ báo cáo</span>
               <div id="reviewPolicyNotice" class="review-policy-notice" role="status"></div>
+              <p id="reviewScoreComparison" class="muted hidden"></p>
+              <ul id="reviewCriterionChanges" class="muted hidden"></ul>
               <section class="review-question-section"><span class="review-section-label">Câu hỏi</span><h3 id="reviewQuestion" class="review-question-text"></h3></section>
               <div class="review-transcript-comparison">
                 <div class="review-answer-block"><span class="small-label">Text nhận dạng ban đầu</span><p id="reviewAnswerText"></p></div>
@@ -170,7 +172,7 @@
               </div>
               <section class="review-audio-section"><div><span class="review-section-label">Voice gốc</span><span class="optional-audio-tag">Tùy chọn</span></div><p>Nghe khi cần đối chiếu. Có thể bỏ qua hoặc phát lại không giới hạn.</p><div class="review-audio-row"><audio id="reviewAudio" controls preload="none"></audio><span id="reviewAudioStatus" class="muted hidden"></span></div></section>
               <details id="reviewEvidenceDetails" class="teacher-help"><summary>Đáp án, rubric và nhận xét AI</summary><p id="reviewEvidenceStatus" class="muted"></p><h4>Đáp án tham khảo</h4><p id="reviewReferenceAnswer"></p><h4>Nhận xét AI</h4><p id="reviewAiFeedback"></p><div id="reviewRubric"></div><h4>STT gốc</h4><p id="reviewRawTranscript"></p></details>
-              <section class="review-decision-section"><div class="review-decision-heading"><div><span class="review-section-label">Quyết định của giảng viên</span><p>Chọn dùng điểm AI hoặc nhập điểm của bạn. Cả hai lựa chọn đều được lưu vào lịch sử.</p></div></div><form id="teacherReviewForm" class="teacher-review-form"><label>Điểm cuối /100<input id="reviewScore" type="number" min="0" max="100" step="any" required></label><label>Nhận xét<textarea id="reviewFeedback" rows="3" maxlength="2000" placeholder="Nêu căn cứ xác nhận hoặc điều chỉnh điểm" required></textarea></label><p id="reviewFormFeedback" class="inline-feedback error hidden" role="alert"></p><div class="review-decision-actions"><button id="reviewAcceptAiButton" class="button secondary" type="button"><span data-lucide="check" aria-hidden="true"></span>Dùng điểm AI</button><button id="reviewSaveButton" class="button primary" type="submit"><span data-lucide="save" aria-hidden="true"></span>Tự chấm và lưu</button></div></form></section>
+              <section class="review-decision-section"><div class="review-decision-heading"><span class="review-section-label">Quyết định của giảng viên</span><button id="reviewRunAiButton" class="button secondary compact" type="button">Chạy AI mạnh chấm lại</button></div><form id="teacherReviewForm" class="teacher-review-form"><label>Điểm cuối /100<input id="reviewScore" type="number" min="0" max="100" step="any" required></label><label>Nhận xét<textarea id="reviewFeedback" rows="3" maxlength="2000" placeholder="Nêu căn cứ xác nhận hoặc điều chỉnh điểm" required></textarea></label><p id="reviewFormFeedback" class="inline-feedback error hidden" role="alert"></p><div class="review-decision-actions"><button id="reviewAcceptAiButton" class="button secondary" type="button"><span data-lucide="check" aria-hidden="true"></span>Dùng điểm AI</button><button id="reviewSaveButton" class="button primary" type="submit"><span data-lucide="save" aria-hidden="true"></span>Tự chấm và lưu</button></div></form></section>
               <details id="reviewHistoryDetails" class="review-history-section"><summary>Lịch sử chấm <span id="reviewHistoryCount">0</span></summary><div id="reviewHistoryRows" class="review-history-list"><p class="muted">Chưa có lần chấm nào.</p></div></details>
             </div>
             <button id="reviewReturnReportButton" class="button secondary hidden" type="button">Xem báo cáo vừa chấm</button>
@@ -455,7 +457,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=1.18.11" defer></script>
+  <script src="/static/app.js?v=1.18.15" defer></script>
 </body>
 
 </html>

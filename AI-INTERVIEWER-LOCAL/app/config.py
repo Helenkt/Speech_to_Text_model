@@ -32,6 +32,7 @@ class Settings:
     rubric_transformer_min_confidence: float = 0.68
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5:3b"
+    ollama_cpu_only: bool = False
     ollama_timeout_seconds: float = 120.0
     ollama_evaluator_timeout_seconds: float = 20.0
     ollama_correction_timeout_seconds: float = 20.0
@@ -42,6 +43,10 @@ class Settings:
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     review_whisper_model: str = "large-v3"
+    review_grading_model: str = "qwen3:8b"
+    review_auto_enabled: bool = True
+    review_grading_cpu_only: bool = True
+    review_grading_timeout_seconds: float = 90.0
     review_model_cache_policy: str = "auto"
     transcript_correction_mode: str = "auto"
     stt_min_confidence: float = 0.48
@@ -115,6 +120,10 @@ class Settings:
                 "OLLAMA_BASE_URL", "http://127.0.0.1:11434"
             ).rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+            review_grading_model=os.getenv("REVIEW_GRADING_MODEL", "qwen3:8b").strip() or "qwen3:8b",
+            review_auto_enabled=_as_bool(os.getenv("REVIEW_AUTO_ENABLED"), True),
+            review_grading_cpu_only=_as_bool(os.getenv("REVIEW_GRADING_CPU_ONLY"), True),
+            review_grading_timeout_seconds=float(os.getenv("REVIEW_GRADING_TIMEOUT_SECONDS", "90")),
             ollama_timeout_seconds=float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120")),
             ollama_evaluator_timeout_seconds=float(
                 os.getenv("OLLAMA_EVALUATOR_TIMEOUT_SECONDS", "20")

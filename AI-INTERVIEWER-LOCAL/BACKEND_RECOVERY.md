@@ -25,8 +25,10 @@ không dùng để tăng/hạ độ khó hoặc kết luận điểm mạnh/yế
 Giảng viên có thể tự chấm, dùng điểm AI hợp lệ và nghe voice nhiều lần. Không bắt buộc phát voice để được chấm.
 
 Danh sách chấm và báo cáo dùng chung `review_readiness`. Cache chấm lại là
-`teacher-review-v12-complete-clause-coverage`; cache cũ phải chạy lại trước khi chốt bằng thao tác dùng điểm AI.
+`teacher-review-v19-course-relations`. Khi dùng điểm AI để chốt, hệ thống yêu cầu chạy lại nếu kết quả trong cache dùng phiên bản cũ.
 Điểm giảng viên đã xác nhận được giữ trong snapshot quyết định, không bị đổi khi cache hết hiệu lực.
+
+Nếu lượt nhận dạng mạnh trả về bản chép rỗng hoặc dùng model dự phòng, hệ thống giữ bản ghi và hiển thị lý do để giảng viên xử lý. Lỗi kỹ thuật tạm thời được thử lại trong giới hạn ba lượt của phiên. Giảng viên có thể chạy lại sau khi khắc phục lỗi hoặc tự chấm.
 
 Điểm AI chấm lại phải khớp từng tiêu chí và trọng số rubric đã lưu. Không nhận nửa điểm cho
 tiêu chí atomic; ý chưa xác minh không có điểm cuối. Quyền giảng viên tự chấm tổng điểm vẫn giữ nguyên.

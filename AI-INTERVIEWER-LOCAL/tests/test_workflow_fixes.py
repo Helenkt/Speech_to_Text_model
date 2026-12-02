@@ -60,7 +60,7 @@ def test_invalid_existing_bank_is_blocked_before_creating_a_session(tmp_path, ex
 
 
 @pytest.mark.parametrize("weights", [{"A": 1}, {"A": True, "B": 1}, {"A": float("nan"), "B": 1},
-                                    {"A": 0, "B": 1}, {"A": 101, "B": 1}, []])
+                                    {"A": 0, "B": 1}, {"A": 101, "B": 1}, {"A": 10**400, "B": 1}, []])
 def test_shared_rubric_contract_rejects_invalid_weights(weights):
     with pytest.raises(ValueError):
         validate_rubric_points(["A", "B"], weights)
@@ -68,6 +68,20 @@ def test_shared_rubric_contract_rejects_invalid_weights(weights):
 
 def test_thirty_distinct_criteria_remain_valid():
     validate_rubric_points([f"Criterion {i}" for i in range(30)])
+
+
+@pytest.mark.parametrize("weights", [None, [7, 3], {"wrong criterion": 7}, {BASE["key_points"][0]: 0}])
+def test_import_rejects_invalid_explicit_weights_without_writing(tmp_path, weights):
+    settings = _settings(tmp_path)
+    _seed_voice_answer(settings)
+    with database(settings.database_path) as connection:
+        before = connection.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
+    with pytest.raises(QuestionBankError, match="Câu #2"):
+        import_question_bank(settings.database_path, json.dumps([
+            BASE, {**BASE, "id": "invalid-weights", "key_point_weights": weights}
+        ]).encode(), filename="weights.json")
+    with database(settings.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == before
 
 
 @pytest.mark.parametrize("opening", ["À", "Á", "Ạ", "Ả", "Ã"])

@@ -110,6 +110,16 @@ def normalize_question(
         ).hexdigest()[:12].upper()
         question_id = f"Q_{digest}"
 
+    points = _key_points(raw)
+    weights = raw.get("key_point_weights")
+    if "key_point_weights" in raw:
+        try:
+            if not isinstance(weights, dict):
+                raise ValueError("key_point_weights phải là một JSON object")
+            validate_rubric_points(points, weights)
+            weights = {point: float(weight) for point, weight in weights.items()}
+        except ValueError as exc:
+            raise QuestionBankError(str(exc)) from exc
     return {
         "uid": f"{language}:{question_id}",
         "id": question_id,
@@ -122,7 +132,8 @@ def normalize_question(
         "difficulty_rank": difficulty_rank,
         "question": question_text,
         "reference_answer": reference_answer,
-        "key_points": _key_points(raw),
+        "key_points": points,
+        **({"key_point_weights": weights} if weights is not None else {}),
         "bank_scope": bank_scope,
         "_row": index,
     }
@@ -215,9 +226,9 @@ def import_question_bank(
                 INSERT INTO questions (
                     uid, question_id, language, subject, competency, topic, concept,
                     difficulty, difficulty_rank, question, reference_answer,
-                    key_points_json, source_name, verification_status, active,
+                    key_points_json, key_point_weights_json, source_name, verification_status, active,
                     created_at, updated_at, bank_scope
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified', 1, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified', 1, ?, ?, ?)
                 ON CONFLICT(uid) DO UPDATE SET
                     question_id = excluded.question_id,
                     language = excluded.language,
@@ -230,6 +241,10 @@ def import_question_bank(
                     question = excluded.question,
                     reference_answer = excluded.reference_answer,
                     key_points_json = excluded.key_points_json,
+                    key_point_weights_json = CASE
+                        WHEN excluded.key_point_weights_json IS NOT NULL THEN excluded.key_point_weights_json
+                        WHEN questions.key_points_json = excluded.key_points_json THEN questions.key_point_weights_json
+                        ELSE NULL END,
                     source_name = excluded.source_name,
                     verification_status = 'unverified',
                     active = 1,
@@ -249,6 +264,7 @@ def import_question_bank(
                     item["question"],
                     item["reference_answer"],
                     json.dumps(item["key_points"], ensure_ascii=False),
+                    json.dumps(item["key_point_weights"], ensure_ascii=False) if "key_point_weights" in item else None,
                     Path(filename).name,
                     now,
                     now,
